@@ -1,6 +1,6 @@
 // Installs the upstream Neovim release pinned in neovim.json (ISC-143, ISC-144).
 //   bun scripts/nvim-install.ts            install the pin (no-op when it is already current)
-//   bun scripts/nvim-install.ts --check    pin, installed and latest upstream versions; changes nothing
+//   bun scripts/nvim-install.ts --check    pin, installed and latest upstream versions, and a foreign ~/.local/bin/nvim; changes nothing
 //   bun scripts/nvim-install.ts --latest   move the pin to the latest stable release, then install it
 //   bun scripts/nvim-install.ts --file <tarball>   install the pin from a local copy (still checksum-verified)
 // Layout: ~/.local/opt/neovim/v<version>/ (one folder per release), ~/.local/opt/neovim/current -> that
@@ -9,13 +9,14 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 class InvariantViolation extends Error {}
 function invariant(cond: unknown, msg: string): asserts cond { if (!cond) throw new InvariantViolation(msg); }
 
-// neovim.json pins one version with one tarball per CPU, keyed by process.arch (arm64 for Apple silicon,
-// x64 for Intel Macs), so the same pin installs on either.
+// neovim.json pins one version with one tarball per OS and CPU. A Mac's key is its process.arch (arm64 for
+// Apple silicon, x64 for Intel); any other OS is keyed <process.platform>-<process.arch> (linux-x64,
+// linux-arm64), so the same pin installs on all of them.
 type Asset = { asset: string; sha256: string };
 type Pin = { version: string; assets: Record<string, Asset>; source: string };
 const ROOT = join(import.meta.dir, "..");
@@ -29,7 +30,9 @@ const API = "https://api.github.com/repos/neovim/neovim/releases";
 
 const out = (o: object, code = 0): never => { console.log(JSON.stringify(o)); process.exit(code); };
 const readPin = (): Pin => JSON.parse(readFileSync(PIN_FILE, "utf8"));
-const ARCH = process.env.ULVIM_NVIM_ARCH ?? process.arch;
+const OS = process.env.ULVIM_OS ?? process.platform;
+const CPU = process.env.ULVIM_NVIM_ARCH ?? process.arch;
+const ARCH = OS === "darwin" ? CPU : `${OS}-${CPU}`;
 function assetFor(pin: Pin): Asset {
   const a = pin.assets?.[ARCH];
   invariant(a, `neovim.json pins no tarball for this CPU (${ARCH}); it has: ${Object.keys(pin.assets ?? {}).join(", ")}`);
@@ -37,8 +40,10 @@ function assetFor(pin: Pin): Asset {
 }
 const versionOf = (nvim: string) => {
   if (!existsSync(nvim)) return null;
-  const p = Bun.spawnSync([nvim, "--version"]);
-  return p.stdout.toString().match(/^NVIM v(\S+)/)?.[1] ?? null;
+  try {
+    const p = Bun.spawnSync([nvim, "--version"]);
+    return p.stdout.toString().match(/^NVIM v(\S+)/)?.[1] ?? null;
+  } catch { return null; } // a directory, or a file that cannot run, is not a Neovim
 };
 async function latest(): Promise<Pin> {
   const r = await fetch(`${API}/latest`, { headers: { Accept: "application/vnd.github+json" } });
@@ -65,12 +70,32 @@ function swapLink(link: string, target: string) {
   renameSync(tmp, link); // atomic replace: nvim is never missing mid-switch
 }
 
+// ~/.local/bin/nvim is replaced only when it is absent or already a link into OPT. Anything else is the
+// person's own nvim: the installer refuses before it runs, downloads, unpacks or writes anything.
+function foreignNvim(nvimBin: string): string | null {
+  let st: ReturnType<typeof lstatSync>;
+  try { st = lstatSync(nvimBin); } catch (e) {
+    const code = (e as { code?: string }).code;
+    return code === "ENOENT" ? null : `unreadable (${code})`;
+  }
+  if (st.isDirectory()) return "a directory";
+  if (!st.isSymbolicLink()) return "a file, not a link";
+  const t = readlinkSync(nvimBin);
+  // Resolved first, so a link that climbs out of OPT with ".." does not pass as one of ours.
+  return resolve(dirname(nvimBin), t).startsWith(resolve(OPT) + "/") ? null : `a link to ${t}`;
+}
+function refuseForeign(nvimBin: string) {
+  const foreign = foreignNvim(nvimBin);
+  if (foreign) out({ ok: false, refused: "existing nvim", path: nvimBin, detail: `${nvimBin} is ${foreign}; this installer did not make it`, next: `ask the person, then move it aside (mv ${nvimBin} ${nvimBin}.bak) and rerun` }, 1);
+}
+
 async function install(pin: Pin, file?: string) {
   const { asset, sha256: want } = assetFor(pin);
   invariant(/^\d+\.\d+\.\d+$/.test(pin.version) && /^[0-9a-f]{64}$/.test(want), "neovim.json is malformed");
   invariant(typeof asset === "string" && ASSET.test(asset), `neovim.json asset is not a release tarball name: ${JSON.stringify(asset)}`);
   const dest = join(OPT, `v${pin.version}`);
   const nvimBin = join(BIN, "nvim");
+  refuseForeign(nvimBin);
   if (!file && versionOf(join(dest, "bin/nvim")) === pin.version && existsSync(nvimBin) && versionOf(nvimBin) === pin.version)
     return out({ ok: true, changed: false, version: pin.version, path: dest });
   let bytes: Uint8Array;
@@ -108,9 +133,11 @@ try {
   if (args[0] === "--check") {
     const pin = readPin();
     const current = existsSync(join(OPT, "current")) && lstatSync(join(OPT, "current")).isSymbolicLink() ? readlinkSync(join(OPT, "current")) : null;
+    const foreign = foreignNvim(join(BIN, "nvim"));
     const up = await latest().catch((e) => ({ version: null, error: String(e.message ?? e) }));
-    out({ ok: true, pin: pin.version, installed: versionOf(join(BIN, "nvim")), current, latest: up.version, update_available: !!up.version && up.version !== pin.version });
+    out({ ok: true, pin: pin.version, installed: foreign ? null : versionOf(join(BIN, "nvim")), foreign, current, latest: up.version, update_available: !!up.version && up.version !== pin.version });
   } else if (args[0] === "--latest") {
+    refuseForeign(join(BIN, "nvim")); // before the network call and before the pin file changes
     const pin = await latest();
     writeFileSync(PIN_FILE, JSON.stringify(pin, null, 2) + "\n");
     await install(pin);

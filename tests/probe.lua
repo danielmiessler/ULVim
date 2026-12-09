@@ -521,7 +521,21 @@ C["notify-error-visible"] = function()
 	end
 	vim.notify("probe-error", vim.log.levels.ERROR)
 	vim.api.nvim_echo = orig
-	return seen, "vim.notify(ERROR) reached nvim_echo"
+	-- With the snacks notifier on, the error is a toast instead of an echo.
+	if not seen and rawget(_G, "Snacks") and Snacks.notifier then
+		for _, n in ipairs(Snacks.notifier.get_history()) do
+			if n.msg == "probe-error" and tostring(n.level):lower():find("error") then seen = true end
+		end
+	end
+	return seen, "vim.notify(ERROR) reached nvim_echo or a notifier toast"
+end
+C["notifier-on"] = function()
+	vim.notify("probe-toast")
+	local hit = false
+	if rawget(_G, "Snacks") and Snacks.notifier then
+		for _, n in ipairs(Snacks.notifier.get_history()) do if n.msg == "probe-toast" then hit = true end end
+	end
+	return hit, "vim.notify reached the snacks notifier: " .. tostring(hit)
 end
 
 -- toggles and agents ------------------------------------------------------------------

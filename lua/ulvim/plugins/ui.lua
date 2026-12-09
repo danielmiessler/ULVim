@@ -59,13 +59,15 @@ clue.setup({
 	window = { delay = 400, config = { width = "auto" } },
 })
 
--- snacks: the start screen, input boxes, image float, and the ranked picker's engine.
+-- snacks: the start screen, input boxes, notification toasts, image float, and the ranked picker's engine.
 require("snacks").setup({
 	input = { enabled = true },
-	notifier = { enabled = false },
+	-- vim.notify shows as toasts that stack top right and fade; one with an id updates in place.
+	-- ui2 still draws the command line, echoed messages and :messages (ISC-208).
+	notifier = { enabled = true, timeout = 3000, style = "compact", top_down = true },
 	picker = { enabled = true },
 	image = { enabled = true, doc = { inline = false, float = true, max_width = 60, max_height = 30 } },
-	styles = { input = { backdrop = false, border = "rounded", title_pos = "center", width = 60, relative = "editor" } },
+	styles = { notification = { wo = { wrap = true } }, input = { backdrop = false, border = "rounded", title_pos = "center", width = 60, relative = "editor" } },
 	dashboard = {
 		enabled = true,
 		width = 60,
