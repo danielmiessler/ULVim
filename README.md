@@ -198,7 +198,7 @@ The pinned-Neovim checks need the installer to have run.
 
 ## What goes over the network
 
-Plugins, tree-sitter parsers and the pinned Neovim come from GitHub. Images are fetched in two cases you can see coming, listed below, and one check asks the GitHub API for each plugin's last push. Nothing else in ULVim makes a network request, it runs no server, and it sends no telemetry.
+Plugins, tree-sitter parsers and the pinned Neovim come from GitHub. An image URL is fetched only when you paste one, preview tools you installed yourself may fetch, both listed below, and one check asks the GitHub API for each plugin's last push. Nothing else in ULVim makes a network request, it runs no server, and it sends no telemetry.
 
 <details>
 <summary><b>Every request, in detail</b></summary>
@@ -208,7 +208,8 @@ Plugins, tree-sitter parsers and the pinned Neovim come from GitHub. Images are 
 - **Tree-sitter parsers.** On any start while one of the 24 parsers is missing (the first start, or after a failed build), nvim-treesitter downloads that parser's source as a tarball from its GitHub repository with `curl` and builds it locally. These sources are not checksum-verified.
 - **The tree-sitter CLI.** ULVim never downloads it. You install it (Homebrew on a Mac, the release binary on Linux) and the installer only checks its version. ULVim does not pin or verify the Linux binary: check its `sha256sum` against the digest on its release page.
 - **Neovim.** `bun scripts/install.ts` and `bun scripts/nvim-install.ts` download the pinned release tarball from Neovim's GitHub releases and check its sha256. `--check` and `--latest` also ask the GitHub API for the latest release.
-- **Images in markdown.** In a terminal that can show images, moving the cursor onto an image link opens a preview float, and for a remote image (an `http` or `https` link) that preview downloads the image with `curl`.
+- **Images in markdown.** In a terminal that can show images, moving the cursor onto an image link opens a preview float for a local image. A remote image (an `http` or `https` link) is never downloaded, so opening a document someone sent you makes no request.
+- **Diagram and math previews.** If you have installed the Mermaid CLI, or `tectonic` or `pdflatex`, the image preview renders mermaid and math blocks with that tool, and the tool may fetch what the block names. ULVim installs none of them.
 - **Image paste.** With an image URL on the clipboard, `Space i i` asks that URL whether it is an image, and outside markdown files downloads it.
 - **The checks.** The fresh-plugins check asks GitHub for each plugin's last push: through the `gh` CLI when it is installed and logged in, and through the public GitHub API otherwise.
 

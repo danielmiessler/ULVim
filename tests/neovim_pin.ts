@@ -1,6 +1,6 @@
 // F13, pure Neovim: the nvim you run is the upstream release pinned in neovim.json.
-//   bun tests/neovim_pin.ts <path|arch|tamper|linux|ts-hint|foreign-nvim|no-zsh>
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+//   bun tests/neovim_pin.ts <path|arch|tamper|linux|ts-hint|foreign-nvim|no-zsh|latest-pin-order>
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -126,6 +126,19 @@ const checks: Record<string, () => [boolean, string]> = {
       const climbs = run("climbs", (n) => symlinkSync(`${opt}/../elsewhere/nvim`, n), ["--file", bad]);
       const ours = run("ours", (n) => symlinkSync(join(opt, "current/bin/nvim"), n), ["--file", bad]);
       const untouched = !existsSync(opt);
+      // A link into the install folder that hops back out is not ours either: every hop is resolved.
+      const opt3 = join(dir, "opt3");
+      mkdirSync(opt3, { recursive: true });
+      symlinkSync("/usr/bin/true", join(opt3, "hop"));
+      const chain = run("chain", (n) => symlinkSync(join(opt3, "hop"), n), ["--file", bad], opt3);
+      // A link that cannot be resolved (a loop inside the install folder) is refused, never assumed to be ours.
+      const opt4 = join(dir, "opt4");
+      mkdirSync(opt4, { recursive: true });
+      symlinkSync(join(opt4, "loop"), join(opt4, "loop"));
+      const loop = run("loop", (n) => symlinkSync(join(opt4, "loop"), n), ["--file", bad], opt4);
+      // A path with a space: the fix quotes it, so a pasted command moves the right file.
+      const spaced = run("has space", (n) => writeFileSync(n, mine, { mode: 0o755 }), ["--file", bad]);
+      const quoted = String(spaced.j.next ?? "").includes(`'${join(spaced.bin, "nvim")}'`);
       // The pin is already unpacked and the person's own nvim reports the same version: still refused,
       // before anything is fetched, and their file is not counted as the install.
       const opt2 = join(dir, "opt2");
@@ -135,10 +148,33 @@ const checks: Record<string, () => [boolean, string]> = {
       const same = run("same", (n) => writeFileSync(n, fake, { mode: 0o755 }), [], opt2);
       const check = run("check", (n) => writeFileSync(n, fake, { mode: 0o755 }), ["--check"], opt2);
       const seen = typeof check.j.foreign === "string" && check.j.installed === null;
-      const cases = { file: refused(file), folder: refused(folder), outside: refused(outside), climbs: refused(climbs), same: refused(same) };
-      const ok = Object.values(cases).every(Boolean) && kept && untouched && ours.j.refused === "sha256 mismatch" && seen;
+      const cases = { file: refused(file), folder: refused(folder), outside: refused(outside), climbs: refused(climbs), chain: refused(chain), loop: refused(loop), spaced: refused(spaced), same: refused(same) };
+      const ok = Object.values(cases).every(Boolean) && kept && untouched && ours.j.refused === "sha256 mismatch" && seen && quoted;
       const failed = Object.entries(cases).filter(([, v]) => !v).map(([k]) => k);
-      return [ok, `refused ${5 - failed.length} of 5 foreign cases${failed.length ? ` (not: ${failed.join(", ")})` : ""}; their file kept ${kept}; nothing unpacked ${untouched}; own link let through ${ours.j.refused === "sha256 mismatch"}; --check names it ${seen}`];
+      return [ok, `refused ${8 - failed.length} of 8 foreign cases${failed.length ? ` (not: ${failed.join(", ")})` : ""}; fix quotes a spaced path ${quoted}; their file kept ${kept}; nothing unpacked ${untouched}; own link let through ${ours.j.refused === "sha256 mismatch"}; --check names it ${seen}`];
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  // ISC-217: --latest moves the pin only after the new release installed, so a refused install leaves neovim.json
+  // as it was. Runs a copy of the script beside a copy of the pin; a CPU the pin lacks makes the install refuse.
+  "latest-pin-order": () => {
+    const dir = mkdtempSync(join(tmpdir(), "ulvim-latest-"));
+    try {
+      mkdirSync(join(dir, "scripts"));
+      writeFileSync(join(dir, "scripts/nvim-install.ts"), readFileSync(join(ROOT, "scripts/nvim-install.ts")));
+      const pinFile = join(dir, "neovim.json");
+      writeFileSync(pinFile, readFileSync(join(ROOT, "neovim.json")));
+      const before = readFileSync(pinFile, "utf8");
+      const mtime = statSync(pinFile).mtimeMs;
+      Bun.sleepSync(30);
+      const env = { ...process.env, ULVIM_NVIM_ARCH: "nocpu", ULVIM_NVIM_OPT: join(dir, "opt"), ULVIM_NVIM_BIN: join(dir, "bin") };
+      const r = Bun.spawnSync([process.execPath, join(dir, "scripts/nvim-install.ts"), "--latest"], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
+      let j: Record<string, unknown> = {};
+      try { j = JSON.parse(r.stdout.toString() || "{}"); } catch { /* scored below */ }
+      const reached = /pins no tarball for this CPU/.test(String(j.error ?? ""));
+      const untouched = readFileSync(pinFile, "utf8") === before && statSync(pinFile).mtimeMs === mtime;
+      return [r.exitCode === 1 && reached && untouched, `exit ${r.exitCode}; reached the install ${reached}${reached ? "" : ` (${String(j.error ?? j.refused ?? "no JSON")})`}; pin file untouched ${untouched}`];
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

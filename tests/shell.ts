@@ -1,5 +1,5 @@
 // Shell layer and agent install checks.
-//   bun tests/shell.ts <defines|reach|install|refuse|check|doc|rc-unwritable|unknown-flag|zdotdir>
+//   bun tests/shell.ts <defines|reach|install|refuse|check|doc|rc-unwritable|unknown-flag|zdotdir|foreign-config>
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -174,6 +174,27 @@ const checks: Record<string, () => [boolean, string]> = {
       } finally { rmSync(home, { recursive: true, force: true }); }
     }
     return [ok, out.join("; ")];
+  },
+  // ISC-216: another config at ~/.config/nvim never has its shell file sourced because of the installer.
+  "foreign-config": () => {
+    const home = sandbox();
+    try {
+      const sh = join(home, ".config/nvim/shell");
+      mkdirSync(sh, { recursive: true });
+      writeFileSync(join(sh, "ulvim.zsh"), `touch "$HOME/sourced"\n`);
+      const a = install(home);
+      const rc = readFileSync(join(home, ".zshrc"), "utf8");
+      const added = rc.split("\n").some((l) => l.trim() === SOURCE_LINE);
+      const ran = existsSync(join(home, "sourced"));
+      const s = step(a.res, "zshrc source line");
+      const first = a.code === 1 && !added && !ran && s?.ok === false && /link ~\/\.config\/nvim/.test(s?.next ?? "");
+      // A line already there beside the foreign config is reported, never passed.
+      writeFileSync(join(home, ".zshrc"), `${rc}\n${SOURCE_LINE}\n`);
+      const s2 = step(install(home, "--check").res, "zshrc source line");
+      const ranOnCheck = existsSync(join(home, "sourced"));
+      const second = s2?.ok === false && /not linked to this repo/.test(s2?.detail ?? "") && !ranOnCheck;
+      return [first && second, `exit ${a.code}; line added ${added}; their file run ${ran}; step ${s?.ok ? "ok" : "not ok"}: ${s?.detail}; present line reported ${second}; --check ran their file ${ranOnCheck}`];
+    } finally { rmSync(home, { recursive: true, force: true }); }
   },
   // ISC-153: INSTALL.md gives an agent the outcome, the command, the check, and the refusals.
   doc: () => {

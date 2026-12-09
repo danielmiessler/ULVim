@@ -286,6 +286,19 @@ C["checktime-modified"] = function()
 end
 
 -- look ------------------------------------------------------------------------
+-- ISC-218: an image source that is a URL never reaches a fetch; a local image still resolves to its file.
+C["image-no-remote"] = function()
+	local dir = vim.fn.tempname()
+	vim.fn.mkdir(dir, "p")
+	local png = dir .. "/local.png"
+	vim.fn.writefile({ "x" }, png)
+	vim.cmd.edit(dir .. "/doc.md")
+	local doc = require("snacks.image.doc")
+	local remote = doc.resolve(0, "https://example.com/pixel.png")
+	local here = doc.resolve(0, "local.png")
+	local fetched = remote:find("^%w%w+://") ~= nil
+	return not fetched and here == vim.uv.fs_realpath(png), "url -> " .. remote .. "; local -> " .. tostring(here)
+end
 C["colorscheme"] = function(want) return eq(vim.g.colors_name, want, "colorscheme") end
 local function hl(name) return vim.api.nvim_get_hl(0, { name = name, link = false }) end
 local function hex(n) return n and string.format("#%06x", n) or nil end

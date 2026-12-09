@@ -134,11 +134,14 @@ Commands run from the repo root with `NVIM_APPNAME=ulvim`. This file is generate
 | ISC-144 | checksum enforced | tampered copy refused | `bun tests/neovim_pin.ts tamper` |
 | ISC-189 | Linux pins | both Linux CPUs pinned; linux x64 picks linux-x86_64 against its digest; unknown Linux CPU refused | `bun tests/neovim_pin.ts linux` |
 | ISC-190 | Linux tree-sitter fix | names the release binary and ~/.local/bin, no brew, no root | `bun tests/neovim_pin.ts ts-hint` |
-| ISC-211 | a foreign nvim is kept | 5 foreign cases refused, own link let through, --check names it | `bun tests/neovim_pin.ts foreign-nvim` |
+| ISC-211 | a foreign nvim is kept | 8 foreign cases refused (a hop out of the install folder, a link loop, a path with a space), quoted fix, own link let through, --check names it | `bun tests/neovim_pin.ts foreign-nvim` |
 | ISC-212 | no zsh is a step | one zsh step, exit 1, 0 bytes stderr | `bun tests/neovim_pin.ts no-zsh` |
 | ISC-213 | installer never throws | 8 cases, six JSON steps each, fix named | `bun tests/shell.ts rc-unwritable` |
 | ISC-214 | unknown flag changes nothing | --help exit 0, typo exit 2, home unchanged | `bun tests/shell.ts unknown-flag` |
 | ISC-215 | ZDOTDIR honored | line in $ZDOTDIR/.zshrc, ~/.zshrc untouched, PATH ok | `bun tests/shell.ts zdotdir` |
+| ISC-216 | a foreign config is never sourced | line not added, its file not run, step names the link fix; a present line is not ok and --check runs no shell that sources it | `bun tests/shell.ts foreign-config` |
+| ISC-217 | --latest moves the pin last | refused install, pin bytes and mtime unchanged | `bun tests/neovim_pin.ts latest-pin-order` |
+| ISC-218 | URL images are not fetched | a URL resolves to no URL, a local image to its file | `PROBE='image-no-remote' nvim --headless +'luafile tests/probe.lua'` |
 | ISC-147 | stale node text | empty text, no error | `PROBE='stale-node-text' nvim --headless +'luafile tests/probe.lua'` |
 | ISC-148 | shell layer defines the set | 11 names, no others, targets exist | `bun tests/shell.ts defines` |
 | ISC-149 | shell layer reaches only the link | 0 repo paths, 0 requires | `bun tests/shell.ts reach` |

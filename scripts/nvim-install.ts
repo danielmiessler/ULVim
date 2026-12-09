@@ -1,13 +1,13 @@
 // Installs the upstream Neovim release pinned in neovim.json (ISC-143, ISC-144).
 //   bun scripts/nvim-install.ts            install the pin (no-op when it is already current)
 //   bun scripts/nvim-install.ts --check    pin, installed and latest upstream versions, and a foreign ~/.local/bin/nvim; changes nothing
-//   bun scripts/nvim-install.ts --latest   move the pin to the latest stable release, then install it
+//   bun scripts/nvim-install.ts --latest   install the latest stable release, then move the pin to it
 //   bun scripts/nvim-install.ts --file <tarball>   install the pin from a local copy (still checksum-verified)
 // Layout: ~/.local/opt/neovim/v<version>/ (one folder per release), ~/.local/opt/neovim/current -> that
 // folder, ~/.local/bin/nvim -> current/bin/nvim. Rolling back is pointing `current` at an older folder.
 // Prints one JSON line. Exit 0 ok, 1 refused or failed, 2 usage.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -82,22 +82,37 @@ function foreignNvim(nvimBin: string): string | null {
   if (!st.isSymbolicLink()) return "a file, not a link";
   const t = readlinkSync(nvimBin);
   // Resolved first, so a link that climbs out of OPT with ".." does not pass as one of ours.
-  return resolve(dirname(nvimBin), t).startsWith(resolve(OPT) + "/") ? null : `a link to ${t}`;
+  if (!resolve(dirname(nvimBin), t).startsWith(resolve(OPT) + "/")) return `a link to ${t}`;
+  // Then every hop: a link into OPT that points back out is not ours either. A dangling link runs nothing;
+  // one that cannot be resolved for any other reason (a loop, no permission) is refused, never assumed ours.
+  let real: string;
+  try { real = realpathSync(nvimBin); } catch (e) {
+    const code = (e as { code?: string }).code;
+    return code === "ENOENT" ? null : `a link that cannot be resolved (${code})`;
+  }
+  let opt = resolve(OPT);
+  try { opt = realpathSync(OPT); } catch { /* no OPT yet, so nothing resolves inside it */ }
+  return real.startsWith(opt + "/") ? null : `a link that ends at ${real}`;
 }
+// A path as one shell word, so a pasted fix moves the file it names.
+const q = (p: string) => /^[\w./~+-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`;
 function refuseForeign(nvimBin: string) {
   const foreign = foreignNvim(nvimBin);
-  if (foreign) out({ ok: false, refused: "existing nvim", path: nvimBin, detail: `${nvimBin} is ${foreign}; this installer did not make it`, next: `ask the person, then move it aside (mv ${nvimBin} ${nvimBin}.bak) and rerun` }, 1);
+  if (foreign) out({ ok: false, refused: "existing nvim", path: nvimBin, detail: `${nvimBin} is ${foreign}; this installer did not make it`, next: `ask the person, then move it aside (mv -- ${q(nvimBin)} ${q(`${nvimBin}.bak`)}) and rerun` }, 1);
 }
 
-async function install(pin: Pin, file?: string) {
+// onInstalled runs once the pinned release is in place and verified, before the success line (--latest moves the pin there).
+async function install(pin: Pin, file?: string, onInstalled?: () => void) {
   const { asset, sha256: want } = assetFor(pin);
   invariant(/^\d+\.\d+\.\d+$/.test(pin.version) && /^[0-9a-f]{64}$/.test(want), "neovim.json is malformed");
   invariant(typeof asset === "string" && ASSET.test(asset), `neovim.json asset is not a release tarball name: ${JSON.stringify(asset)}`);
   const dest = join(OPT, `v${pin.version}`);
   const nvimBin = join(BIN, "nvim");
   refuseForeign(nvimBin);
-  if (!file && versionOf(join(dest, "bin/nvim")) === pin.version && existsSync(nvimBin) && versionOf(nvimBin) === pin.version)
+  if (!file && versionOf(join(dest, "bin/nvim")) === pin.version && existsSync(nvimBin) && versionOf(nvimBin) === pin.version) {
+    onInstalled?.();
     return out({ ok: true, changed: false, version: pin.version, path: dest });
+  }
   let bytes: Uint8Array;
   if (file) bytes = new Uint8Array(readFileSync(file));
   else {
@@ -125,6 +140,7 @@ async function install(pin: Pin, file?: string) {
   swapLink(join(OPT, "current"), dest);
   swapLink(nvimBin, join(OPT, "current/bin/nvim"));
   invariant(versionOf(nvimBin) === pin.version, `${nvimBin} is not v${pin.version} after install`);
+  onInstalled?.();
   out({ ok: true, changed: true, version: pin.version, path: dest });
 }
 
@@ -138,9 +154,9 @@ try {
     out({ ok: true, pin: pin.version, installed: foreign ? null : versionOf(join(BIN, "nvim")), foreign, current, latest: up.version, update_available: !!up.version && up.version !== pin.version });
   } else if (args[0] === "--latest") {
     refuseForeign(join(BIN, "nvim")); // before the network call and before the pin file changes
+    // The pin moves only after the new release is installed and verified (ISC-217).
     const pin = await latest();
-    writeFileSync(PIN_FILE, JSON.stringify(pin, null, 2) + "\n");
-    await install(pin);
+    await install(pin, undefined, () => writeFileSync(PIN_FILE, JSON.stringify(pin, null, 2) + "\n"));
   } else if (args[0] === "--file") {
     if (!args[1]) out({ ok: false, error: "usage: --file <tarball>" }, 2);
     await install(readPin(), args[1]);

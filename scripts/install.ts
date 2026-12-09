@@ -120,13 +120,23 @@ function link(name: string): Step {
   return { step, ok: true, changed: true, detail: `-> ${ROOT}` };
 }
 
+// Set by the zshrc step when the rc file already sources another config's shell file; the PATH step then
+// starts no shell, since that shell would run it (ISC-216).
+let foreignLine = false;
+
 function zshrc(): Step {
   const step = "zshrc source line";
   const { path, name } = RC;
+  // The line sources ~/.config/nvim/shell/ulvim.zsh, so it belongs only beside this repo's link: another
+  // config's file never becomes shell startup code (ISC-216).
+  let ours = false;
+  try { ours = realpathSync(join(HOME, ".config/nvim")) === ROOT; } catch { /* missing or unreadable: not ours */ }
+  const notOurs = "~/.config/nvim is not linked to this repo, so the line would run another config's shell/ulvim.zsh";
+  const fixLink = "fix the link ~/.config/nvim step first, then rerun";
   const addIt = `add these two lines to the end of ${name} yourself, then rerun: ${MARKER} / ${SOURCE_LINE}`;
   let text = "";
   try { text = existsSync(path) ? readFileSync(path, "utf8") : ""; }
-  catch (e) { return { step, ok: false, detail: `${name} cannot be read (${why(e)})`, next: `make ${name} a readable file, or ${addIt}` }; }
+  catch (e) { return { step, ok: false, detail: `${name} cannot be read (${why(e)})`, next: ours ? `make ${name} a readable file, or ${addIt}` : fixLink }; }
   const count = text.split("\n").filter((l) => l.trim() === SOURCE_LINE).length;
   // Names the layer defines that the rc file also defines: whichever comes later wins, so they are reported.
   const names = layerNames();
@@ -134,8 +144,11 @@ function zshrc(): Step {
   const dupes = names.filter((n) => new RegExp(`^\\s*(alias ${n}=|function ${n}\\b|${n}\\s*\\(\\)\\s*\\{)`, "m").test(text));
   const note = dupes.length ? `; ${name} also defines ${dupes.join(", ")}` : "";
   const next = dupes.length ? `remove ${dupes.join(", ")} from ${name} so shell/ulvim.zsh owns them` : undefined;
+  if (count >= 1 && !ours) foreignLine = true;
+  if (count >= 1 && !ours) return { step, ok: false, changed: false, detail: `present in ${name}, but ${notOurs}`, next: fixLink };
   if (count >= 1) return { step, ok: dupes.length === 0, changed: false, detail: `present in ${name}${count > 1 ? ` (${count} copies)` : ""}${note}`, ...(next ? { next } : {}) };
   if (check) return { step, ok: false, detail: `missing from ${name}${note}`, next: "bun scripts/install.ts" };
+  if (!ours) return { step, ok: false, changed: false, detail: `not added: ${notOurs}`, next: fixLink };
   try {
     mkdirSync(dirname(path), { recursive: true });
     appendFileSync(path, `${text && !text.endsWith("\n") ? "\n" : ""}\n${MARKER}\n${SOURCE_LINE}\n`);
@@ -151,6 +164,7 @@ function zshrc(): Step {
 function localBin(): Step {
   const step = "~/.local/bin on PATH";
   const bin = join(HOME, ".local/bin");
+  if (foreignLine) return { step, ok: false, detail: "not checked: an interactive zsh would source another config's shell/ulvim.zsh", next: "fix the link ~/.config/nvim step first, then rerun" };
   // Tagged lines, read last-first, so anything ~/.zshrc itself prints is ignored.
   let p: ReturnType<typeof Bun.spawnSync>;
   try { p = Bun.spawnSync([ZSH!, "-ic", "print -r -- \"ULVIM_PATH=$PATH\"; print -r -- \"ULVIM_NVIM=$(whence -p nvim)\""], { env: { ...process.env, HOME }, stdout: "pipe", stderr: "ignore" }); }

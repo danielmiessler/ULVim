@@ -66,7 +66,15 @@ require("snacks").setup({
 	-- ui2 still draws the command line, echoed messages and :messages (ISC-208).
 	notifier = { enabled = true, timeout = 3000, style = "compact", top_down = true },
 	picker = { enabled = true },
-	image = { enabled = true, doc = { inline = false, float = true, max_width = 60, max_height = 30 } },
+	image = {
+		enabled = true,
+		doc = { inline = false, float = true, max_width = 60, max_height = 30 },
+		-- A URL image is never fetched: opening an untrusted document must make no network request (ISC-218).
+		-- The name returned is no file, so nothing is shown; local images resolve as usual.
+		resolve = function(_, src)
+			if src:find("^%w%w+://") and not src:find("^file://") then return "remote-image-not-fetched" end
+		end,
+	},
 	styles = { notification = { wo = { wrap = true } }, input = { backdrop = false, border = "rounded", title_pos = "center", width = 60, relative = "editor" } },
 	dashboard = {
 		enabled = true,
