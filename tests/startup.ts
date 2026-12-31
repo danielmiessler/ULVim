@@ -1,6 +1,6 @@
 // ISC-2: median time to "NVIM STARTED" over N headless runs is at most --max ms.
 //   bun tests/startup.ts --runs 5 --max 303
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,6 +11,7 @@ function measure(): number[] {
 const times: number[] = [];
 for (let i = 0; i < runs; i++) {
   const f = join(dir, `${i}.log`);
+  rmSync(f, { force: true }); // --startuptime appends, so a second round would read the first one's line
   Bun.spawnSync(["nvim", "--headless", "--startuptime", f, "+qa"], { env: { ...process.env, NVIM_APPNAME: "ulvim" } });
   const line = readFileSync(f, "utf8").split("\n").find((l) => l.includes("NVIM STARTED"));
   if (line) times.push(Number(line.trim().split(/\s+/)[0]));
@@ -27,6 +28,7 @@ if (!(median_(times) <= max)) {
   Bun.sleepSync(30_000);
   times = measure();
 }
+rmSync(dir, { recursive: true, force: true });
 const median = median_(times);
 const ok = times.length === runs && median <= max;
 console.log(`${ok ? "PASS" : "FAIL"} startup median ${median?.toFixed(1)} ms over ${times.length} runs (max ${max}): ${times.map((t) => t.toFixed(0)).join(", ")}${retried}`);

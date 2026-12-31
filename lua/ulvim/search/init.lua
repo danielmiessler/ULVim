@@ -14,10 +14,30 @@ local M = {}
 
 local CONFIG = vim.fn.stdpath("config")
 -- Your own roots go in search-roots.local.json (same shape), which wins when present.
+local SHIPPED = CONFIG .. "/search-roots.json"
 local ROOTS_FILE = CONFIG .. "/search-roots.local.json"
-if not vim.uv.fs_stat(ROOTS_FILE) then ROOTS_FILE = CONFIG .. "/search-roots.json" end
-local cfg = vim.json.decode(table.concat(vim.fn.readfile(ROOTS_FILE), "\n"))
-local function expand(list) return vim.tbl_map(vim.fn.expand, list or {}) end
+if not vim.uv.fs_stat(ROOTS_FILE) then ROOTS_FILE = SHIPPED end
+-- The roots a file holds, or nil and what is wrong with it.
+local function read_roots(path)
+	local ok, c = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(path), "\n")) end)
+	if not ok then return nil, tostring(c) end
+	if type(c) ~= "table" or vim.islist(c) then return nil, "not a JSON object" end
+	for key, list in pairs(c) do
+		local strings = type(list) == "table" and vim.islist(list) and vim.iter(list):all(function(v) return type(v) == "string" end)
+		if key ~= "_comment" and not strings then return nil, key .. " is not a list of strings" end
+	end
+	return c
+end
+-- This runs while the keymaps load, so a file it cannot use is reported, never thrown (ISC-227).
+local cfg, why = read_roots(ROOTS_FILE)
+if not cfg then
+	local msg = ("File finder: cannot use %s (%s); searching the shipped roots instead."):format(ROOTS_FILE, why)
+	vim.schedule(function() vim.notify(msg, vim.log.levels.ERROR) end)
+	ROOTS_FILE = SHIPPED
+	cfg = read_roots(SHIPPED) or {}
+end
+-- normalize, not expand: expand runs what stands between backticks (ISC-253).
+local function expand(list) return vim.tbl_map(vim.fs.normalize, list or {}) end
 
 M.config = cfg
 M.roots = expand(vim.list_extend(vim.deepcopy(cfg.projects or {}), cfg.containers or {}))
@@ -87,7 +107,7 @@ local function open_history()
 end
 
 -- Visit frecency from the JSONL open history: each open counts w * 0.5^(age / 30 days),
--- w = 1 for a real open, or the carried-over score for lines seed-history.ts wrote.
+-- w = 1 for a real open, or the carried-over score on a line moved in from an older history.
 local HALF_LIFE = 30 * 24 * 3600
 local function visits()
 	local path = vim.g.ulvim_open_history or (vim.fn.stdpath("state") .. "/open-history.jsonl")
@@ -131,10 +151,16 @@ function M.smart(opts)
 	}, opts or {}))
 end
 
--- Quit Neovim if the picker closes with no file opened (shell launchers).
+-- Quit Neovim if the picker closes with no file opened (shell launchers). A session holding unsaved
+-- changes stays open (ISC-226), and a plain qa lets Neovim object to anything still running.
 function M.quit_if_empty()
 	vim.defer_fn(function()
-		if vim.api.nvim_buf_get_name(0) == "" then vim.cmd("qa!") end
+		if vim.api.nvim_buf_get_name(0) ~= "" then return end
+		for _, b in ipairs(vim.api.nvim_list_bufs()) do
+			local kind = vim.bo[b].buftype
+			if vim.bo[b].modified and (kind == "" or kind == "acwrite") then return vim.notify("Neovim stays open: there are unsaved changes.") end
+		end
+		vim.cmd("qa")
 	end, 100)
 end
 

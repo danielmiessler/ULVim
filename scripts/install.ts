@@ -4,13 +4,15 @@
 //   bun scripts/install.ts --no-nvim  skip the Neovim download (tests use this)
 //   bun scripts/install.ts --help     print usage; any other unknown flag exits 2 and changes nothing
 // Steps: tree-sitter CLI >= 0.26, the pinned Neovim (scripts/nvim-install.ts), ~/.config/nvim and
-// ~/.config/ulvim linked to this repo, one source line for shell/ulvim.zsh in ~/.zshrc, and ~/.local/bin on
-// PATH with the pinned nvim the one an interactive zsh runs.
+// ~/.config/ulvim linked to this repo (and the same two links in $XDG_CONFIG_HOME when it is another folder), one
+// source line for shell/ulvim.zsh in ~/.zshrc, and ~/.local/bin on PATH with the pinned nvim the one an interactive
+// zsh runs.
 // A step it will not take (an existing config in the way, a tool it does not install) is "refused"
 // with the fix in "next"; nothing is overwritten. Prints one JSON line. Exit 0 all ok, 1 any step not ok.
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { moveAside } from "./aside";
 
 class InvariantViolation extends Error {}
 function invariant(cond: unknown, msg: string): asserts cond { if (!cond) throw new InvariantViolation(msg); }
@@ -52,20 +54,31 @@ const TREE_SITTER_FIX = OS === "darwin"
   : "download tree-sitter-linux-x64.gz (or -arm64) from https://github.com/tree-sitter/tree-sitter/releases, check its sha256sum against the digest that release page shows for the file, then mkdir -p ~/.local/bin, gunzip it to ~/.local/bin/tree-sitter and chmod +x (no root needed; shell/ulvim.zsh puts that folder on PATH); 0.26 or newer. Parser builds also need a C compiler (on Debian or Ubuntu: apt install build-essential)";
 const steps: Step[] = [];
 
-// The .zshrc an interactive zsh reads: $ZDOTDIR/.zshrc when ZDOTDIR is set (often in ~/.zshenv), else ~/.zshrc.
-function rcFile(): { path: string; name: string } {
-  let dir = process.env.ZDOTDIR || HOME;
+const CONFIG = join(HOME, ".config");
+// Another config sits at ~/.config/nvim. Any zsh startup file may source its shell/ulvim.zsh, in more wordings than
+// a check could list, so while it is there the installer starts no zsh at all (ISC-216).
+const foreignConfig = ((): boolean => {
+  const path = join(CONFIG, "nvim");
+  try { lstatSync(path); } catch (e) { return !["ENOENT", "ENOTDIR"].includes((e as { code?: string }).code ?? ""); }
+  try { return realpathSync(path) !== ROOT; } catch { return true; }
+})();
+// What a zsh answers, as tagged lines after a newline of our own and read last-first, so nothing its startup files
+// print can be taken for an answer or run into one.
+const ask = (vars: Record<string, string>) => "print; " + Object.entries(vars).map(([tag, value]) => `print -r -- "ULVIM_${tag}=${value}"`).join("; ");
+const answer = (out: string, tag: string) => out.split("\n").findLast((l) => l.startsWith(`ULVIM_${tag}=`))?.slice(tag.length + 7) ?? "";
+// Set in the environment or in a startup file, some only for an interactive zsh, which is the one asked: ZDOTDIR, whose
+// .zshrc it reads, and XDG_CONFIG_HOME, the folder nvim looks for its config in.
+function startup(): { rcDir: string; xdg: string } {
+  let out = "";
   try {
-    if (ZSH) {
-      const p = Bun.spawnSync([ZSH, "-c", 'print -r -- "ULVIM_ZDOTDIR=${ZDOTDIR:-$HOME}"'], { env: { ...process.env, HOME }, stdout: "pipe", stderr: "ignore" });
-      const line = (p.stdout ?? "").toString().split("\n").findLast((l: string) => l.startsWith("ULVIM_ZDOTDIR="));
-      if (line && line.length > 14) dir = line.slice(14).trim();
-    }
-  } catch { /* keep the environment's answer */ }
-  const path = join(dir, ".zshrc");
-  return { path, name: dir === HOME ? "~/.zshrc" : path };
+    if (ZSH && !foreignConfig) out = Bun.spawnSync([ZSH, "-ic", ask({ ZDOTDIR: "${ZDOTDIR:-$HOME}", XDG: "$XDG_CONFIG_HOME" })], { env: { ...process.env, HOME }, stdout: "pipe", stderr: "ignore" }).stdout.toString();
+  } catch { /* keep the environment's answers */ }
+  return { rcDir: answer(out, "ZDOTDIR") || process.env.ZDOTDIR || HOME, xdg: answer(out, "XDG") || process.env.XDG_CONFIG_HOME || "" };
 }
-const RC = rcFile();
+const { rcDir, xdg } = startup();
+const RC = { path: join(rcDir, ".zshrc"), name: rcDir === HOME ? "~/.zshrc" : join(rcDir, ".zshrc") };
+// Where the links go: ~/.config, which the shell layer reads, and nvim's own config folder when that is another one.
+const CONFIG_DIRS = [CONFIG, ...(isAbsolute(xdg) && resolve(xdg) !== CONFIG ? [resolve(xdg)] : [])];
 // A file error becomes a step that is not ok, with the fix, never a thrown error.
 const why = (e: unknown) => { const c = (e as { code?: string }).code; return c ? `${c}: ${(e as Error).message}` : String((e as Error)?.message ?? e); };
 
@@ -88,41 +101,38 @@ function neovim(): Step {
   let res: Record<string, unknown> = {};
   try { res = JSON.parse(line); } catch { /* reported below */ }
   if (check) {
-    if (res.foreign) return { step: "neovim", ok: false, detail: `~/.local/bin/nvim is ${res.foreign}; this installer did not make it`, next: "ask the person, then move it aside (mv ~/.local/bin/nvim ~/.local/bin/nvim.bak) and rerun" };
+    if (res.foreign) return { step: "neovim", ok: false, detail: `~/.local/bin/nvim is ${res.foreign}; this installer did not make it`, next: `ask the person, then move it aside (${moveAside(join(HOME, ".local/bin/nvim"), "~/.local/bin/nvim")}) and rerun` };
     const ok = !!res.pin && res.pin === res.installed;
     return { step: "neovim", ok, detail: `pin ${res.pin ?? "?"}, installed ${res.installed ?? "none"}`, ...(ok ? {} : { next: "bun scripts/install.ts (installs the pin)" }) };
   }
   const ok = p.exitCode === 0 && res.ok === true;
-  return { step: "neovim", ok, changed: res.changed === true, detail: ok ? `Neovim ${res.version}` : `nvim-install: ${line}`,
+  return { step: "neovim", ok, changed: res.changed === true, detail: ok ? `Neovim ${res.version}${Array.isArray(res.kept) ? `; what was in the way is kept as ${res.kept.join(", ")}` : ""}` : `nvim-install: ${line}`,
     ...(ok ? {} : { next: "bun scripts/nvim-install.ts and read its JSON" }) };
 }
 
-function link(name: string): Step {
-  const path = join(HOME, ".config", name);
-  const step = `link ~/.config/${name}`;
+function link(dir: string, name: string): Step {
+  const path = join(dir, name);
+  const home = dir === CONFIG ? "~/.config" : dir;
+  const step = `link ${home}/${name}`;
   let stat: ReturnType<typeof lstatSync> | null = null;
   try { stat = lstatSync(path); } catch (e) {
-    if ((e as { code?: string }).code !== "ENOENT") return { step, ok: false, detail: `~/.config/${name} cannot be read (${why(e)})`, next: "make ~/.config a folder you can read and write, then rerun" };
+    if ((e as { code?: string }).code !== "ENOENT") return { step, ok: false, detail: `${home}/${name} cannot be read (${why(e)})`, next: `make ${home} a folder you can read and write, then rerun` };
   }
   if (stat?.isSymbolicLink()) {
     const target = readlinkSync(path);
     const real = existsSync(path) ? realpathSync(path) : "";
     if (real === ROOT) return { step, ok: true, changed: false, detail: `-> ${target}` };
-    return { step, ok: false, detail: `link points elsewhere: ${target}`, next: `mv ~/.config/${name} ~/.config/${name}.bak, then rerun` };
+    return { step, ok: false, detail: `link points elsewhere: ${target}`, next: `${moveAside(path, `${home}/${name}`)}, then rerun` };
   }
-  if (stat) return { step, ok: false, detail: "an existing config is in the way (not a link to this repo)", next: `mv ~/.config/${name} ~/.config/${name}.bak, then rerun` };
+  if (stat) return { step, ok: false, detail: "an existing config is in the way (not a link to this repo)", next: `${moveAside(path, `${home}/${name}`)}, then rerun` };
   if (check) return { step, ok: false, detail: "missing", next: "bun scripts/install.ts" };
   try {
     mkdirSync(dirname(path), { recursive: true });
     symlinkSync(ROOT, path);
-  } catch (e) { return { step, ok: false, detail: `cannot create the link (${why(e)})`, next: `make ~/.config a folder you can write to, then rerun` }; }
+  } catch (e) { return { step, ok: false, detail: `cannot create the link (${why(e)})`, next: `make ${home} a folder you can write to, then rerun` }; }
   invariant(realpathSync(path) === ROOT, `${path} does not resolve to ${ROOT} after linking`);
   return { step, ok: true, changed: true, detail: `-> ${ROOT}` };
 }
-
-// Set by the zshrc step when the rc file already sources another config's shell file; the PATH step then
-// starts no shell, since that shell would run it (ISC-216).
-let foreignLine = false;
 
 function zshrc(): Step {
   const step = "zshrc source line";
@@ -130,7 +140,7 @@ function zshrc(): Step {
   // The line sources ~/.config/nvim/shell/ulvim.zsh, so it belongs only beside this repo's link: another
   // config's file never becomes shell startup code (ISC-216).
   let ours = false;
-  try { ours = realpathSync(join(HOME, ".config/nvim")) === ROOT; } catch { /* missing or unreadable: not ours */ }
+  try { ours = realpathSync(join(CONFIG, "nvim")) === ROOT; } catch { /* missing or unreadable: not ours */ }
   const notOurs = "~/.config/nvim is not linked to this repo, so the line would run another config's shell/ulvim.zsh";
   const fixLink = "fix the link ~/.config/nvim step first, then rerun";
   const addIt = `add these two lines to the end of ${name} yourself, then rerun: ${MARKER} / ${SOURCE_LINE}`;
@@ -144,7 +154,6 @@ function zshrc(): Step {
   const dupes = names.filter((n) => new RegExp(`^\\s*(alias ${n}=|function ${n}\\b|${n}\\s*\\(\\)\\s*\\{)`, "m").test(text));
   const note = dupes.length ? `; ${name} also defines ${dupes.join(", ")}` : "";
   const next = dupes.length ? `remove ${dupes.join(", ")} from ${name} so shell/ulvim.zsh owns them` : undefined;
-  if (count >= 1 && !ours) foreignLine = true;
   if (count >= 1 && !ours) return { step, ok: false, changed: false, detail: `present in ${name}, but ${notOurs}`, next: fixLink };
   if (count >= 1) return { step, ok: dupes.length === 0, changed: false, detail: `present in ${name}${count > 1 ? ` (${count} copies)` : ""}${note}`, ...(next ? { next } : {}) };
   if (check) return { step, ok: false, detail: `missing from ${name}${note}`, next: "bun scripts/install.ts" };
@@ -159,31 +168,44 @@ function zshrc(): Step {
 }
 
 // What a new interactive zsh sees: ~/.local/bin must be on PATH, and the `nvim` it runs must be the
-// pinned build under ~/.local/opt/neovim, not a Homebrew or system nvim that wins earlier on PATH.
+// pinned build under ~/.local/opt/neovim, not a Homebrew or system nvim that wins earlier on PATH, nor an alias or
+// function named nvim, which wins over PATH. The shell layer must have loaded too (ISC-251).
 // With --no-nvim this run does not manage Neovim, so only the PATH half is checked.
 function localBin(): Step {
   const step = "~/.local/bin on PATH";
   const bin = join(HOME, ".local/bin");
-  if (foreignLine) return { step, ok: false, detail: "not checked: an interactive zsh would source another config's shell/ulvim.zsh", next: "fix the link ~/.config/nvim step first, then rerun" };
-  // Tagged lines, read last-first, so anything ~/.zshrc itself prints is ignored.
-  let p: ReturnType<typeof Bun.spawnSync>;
-  try { p = Bun.spawnSync([ZSH!, "-ic", "print -r -- \"ULVIM_PATH=$PATH\"; print -r -- \"ULVIM_NVIM=$(whence -p nvim)\""], { env: { ...process.env, HOME }, stdout: "pipe", stderr: "ignore" }); }
+  if (foreignConfig) return { step, ok: false, detail: "not checked: an interactive zsh could run the shell/ulvim.zsh of the other config at ~/.config/nvim", next: "fix the link ~/.config/nvim step first, then rerun" };
+  let out = "";
+  try { out = Bun.spawnSync([ZSH!, "-ic", ask({ PATH: "$PATH", NVIM: "$(whence -p nvim)", KIND: "$(whence -w nvim)", ALIAS: "${aliases[nvim]}", FUNCTION: "${+functions[nvim]}", LAYER: "${+functions[_ulvim_fzp_widget]}" })], { env: { ...process.env, HOME }, stdout: "pipe", stderr: "ignore" }).stdout.toString(); }
   catch { return { step, ok: false, detail: `${ZSH} did not run`, next: "fix or reinstall zsh, then rerun" }; }
-  const out = (p.stdout ?? "").toString().split("\n");
-  const tagged = (tag: string) => out.findLast((l) => l.startsWith(tag))?.slice(tag.length).trim() ?? "";
-  const dirs = tagged("ULVIM_PATH=").split(":").map((s) => s.trim());
-  const nvimLine = tagged("ULVIM_NVIM=");
+  const dirs = answer(out, "PATH").split(":");
+  const nvimLine = answer(out, "NVIM");
   const shellFix = `the zshrc source line must be the last PATH change in ${RC.name} (shell/ulvim.zsh puts ~/.local/bin first): move later PATH lines above it, then open a new shell and rerun`;
   let sourced = false;
   try { sourced = existsSync(RC.path) && readFileSync(RC.path, "utf8").split("\n").some((l) => l.trim() === SOURCE_LINE); } catch { /* reported by the zshrc step */ }
   if (!dirs.includes(bin)) return { step, ok: false, detail: "not on PATH in an interactive zsh",
     next: sourced ? shellFix : "bun scripts/install.ts (adds the zshrc source line; shell/ulvim.zsh puts ~/.local/bin first), then open a new shell" };
+  // Every line in place, and still nothing of the layer: the startup file ended before it, or its file cannot be read.
+  if (answer(out, "LAYER") !== "1") return { step, ok: false, detail: "on PATH, but an interactive zsh did not load shell/ulvim.zsh",
+    next: sourced ? `find what in ${RC.name} ends it before the ULVim source line (a return or an exec, say), move the line above that, open a new shell and rerun` : "bun scripts/install.ts (adds the zshrc source line), then open a new shell" };
   if (noNvim) return { step, ok: true, detail: `on PATH (position ${dirs.indexOf(bin) + 1}); nvim not checked (--no-nvim)` };
   const pin = (JSON.parse(readFileSync(join(ROOT, "neovim.json"), "utf8")) as { version: string }).version;
   // Real paths on both sides: a home under a linked folder (/var -> /private/var) must still match.
   const optDir = join(HOME, ".local/opt/neovim");
   const pinned = join(existsSync(optDir) ? realpathSync(optDir) : optDir, `v${pin}`) + "/";
   const installPin = "bun scripts/install.ts (installs the pinned Neovim and links ~/.local/bin/nvim to it)";
+  const kind = answer(out, "KIND").split(": ").pop();
+  if (kind === "alias" || kind === "function") {
+    const fn = answer(out, "FUNCTION") === "1"; // an alias can hide a function of the same name
+    // An alias that starts with nvim itself, or with the pinned one's path, still runs the PATH's nvim or the pin.
+    const word = answer(out, "ALIAS").trim().split(/\s+/)[0].replace(/^(~|\$HOME|\$\{HOME\})(?=\/)/, HOME);
+    let target = word;
+    try { target = realpathSync(word); } catch { /* not a path */ }
+    if (kind === "function" || (word === "nvim" ? fn : !target.startsWith(pinned))) return { step, ok: false,
+      detail: `on PATH, but in an interactive zsh nvim is ${kind === "alias" ? `an alias for ${answer(out, "ALIAS")}${fn && word === "nvim" ? ", over a shell function" : ""}` : "a shell function"}, which wins over the pinned ${pin}`,
+      next: `ask the person, then remove the nvim ${kind === "alias" && fn ? "alias and function" : kind} from ${RC.name} or the file it sources, open a new shell and rerun` };
+    if (word !== "nvim") return { step, ok: true, detail: `on PATH; nvim is an alias for the pinned ${pin} (${word})` };
+  }
   if (!nvimLine) return { step, ok: false, detail: "on PATH, but an interactive zsh finds no nvim", next: installPin };
   let real = nvimLine;
   try { real = realpathSync(nvimLine); } catch { /* reported as is */ }
@@ -206,8 +228,9 @@ const run = (name: string, fn: () => Step): Step => {
   try { return fn(); } catch (e) { return { step: name, ok: false, detail: `failed: ${why(e)}`, next: "read the detail, fix what it names, then rerun" }; }
 };
 steps.push(
-  run("tree-sitter", treeSitter), run("neovim", neovim), run("link ~/.config/nvim", () => link("nvim")),
-  run("link ~/.config/ulvim", () => link("ulvim")), run("zshrc source line", zshrc), run("~/.local/bin on PATH", localBin),
+  run("tree-sitter", treeSitter), run("neovim", neovim),
+  ...CONFIG_DIRS.flatMap((dir) => ["nvim", "ulvim"].map((name) => run(`link ${dir}/${name}`, () => link(dir, name)))),
+  run("zshrc source line", zshrc), run("~/.local/bin on PATH", localBin),
 );
 const ok = steps.every((s) => s.ok);
 console.log(JSON.stringify({ ok, mode: check ? "check" : "install", repo: ROOT, steps }));

@@ -1,26 +1,30 @@
 // F13, pure Neovim: the nvim you run is the upstream release pinned in neovim.json.
-//   bun tests/neovim_pin.ts <path|arch|tamper|linux|ts-hint|foreign-nvim|no-zsh|latest-pin-order>
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+//   bun tests/neovim_pin.ts <path|arch|tamper|linux|ts-hint|foreign-nvim|no-zsh|latest-pin-order|own-files>
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
+// The installer runs below in throwaway homes; this machine's config folder must not reach them.
+delete process.env.XDG_CONFIG_HOME;
 const pin = await Bun.file(join(ROOT, "neovim.json")).json() as { version: string };
 const OPT = join(homedir(), ".local/opt/neovim");
-const sh = (cmd: string) => Bun.spawnSync(["zsh", "-ic", cmd], { stdout: "pipe", stderr: "pipe" }).stdout.toString().trim();
+// One value from an interactive zsh, on a tagged line of its own, so what the startup files print is not read as it.
+const ask = (expr: string) => Bun.spawnSync(["zsh", "-ic", `print; print -r -- "PIN=${expr}"`], { stdout: "pipe", stderr: "pipe" }).stdout.toString().split("\n").findLast((l) => l.startsWith("PIN="))?.slice(4) ?? "";
 
 const checks: Record<string, () => [boolean, string]> = {
   // ISC-143: what an interactive shell runs for `nvim` and `v`, by real path and version.
   path: () => {
-    const first = sh("command -v nvim");
-    const alias = sh("alias v");
+    const first = ask("$(whence -p nvim)");
+    const alias = ask("$(alias v)");
+    const editor = ask("$EDITOR");
     const real = first && existsSync(first) ? realpathSync(first) : "";
     const dir = join(OPT, `v${pin.version}`);
     if (!existsSync(dir)) return [false, `pinned v${pin.version} not installed (bun scripts/nvim-install.ts)`];
     const want = realpathSync(dir) + "/bin/nvim";
     const ver = real ? Bun.spawnSync([real, "--version"]).stdout.toString().match(/^NVIM v(\S+)/)?.[1] : undefined;
-    const ok = real === want && ver === pin.version && /^v='?nvim'?$/.test(alias);
-    return [ok, `nvim -> ${real || "missing"} (v${ver}); want ${want} (v${pin.version}); ${alias}`];
+    const ok = real === want && ver === pin.version && /^v='?nvim'?$/.test(alias) && editor === "nvim";
+    return [ok, `nvim -> ${real || "missing"} (v${ver}); want ${want} (v${pin.version}); ${alias}; EDITOR=${editor}`];
   },
   // One pin per CPU: x64 resolves to the Intel tarball (its bytes are checked against the x64 digest),
   // and a CPU the pin lacks is refused before any download.
@@ -136,6 +140,21 @@ const checks: Record<string, () => [boolean, string]> = {
       mkdirSync(opt4, { recursive: true });
       symlinkSync(join(opt4, "loop"), join(opt4, "loop"));
       const loop = run("loop", (n) => symlinkSync(join(opt4, "loop"), n), ["--file", bad], opt4);
+      // Out of the install folder to nothing, and out and back in again: both leave it, so neither is ours.
+      const opt5 = join(dir, "opt5");
+      mkdirSync(join(opt5, "v1/bin"), { recursive: true });
+      writeFileSync(join(opt5, "v1/bin/nvim"), mine, { mode: 0o755 });
+      symlinkSync(join(dir, "gone/nvim"), join(opt5, "dangling"));
+      symlinkSync(join(opt5, "v1/bin/nvim"), join(dir, "detour"));
+      symlinkSync(join(dir, "detour"), join(opt5, "back"));
+      const dangles = run("dangles", (n) => symlinkSync(join(opt5, "dangling"), n), ["--file", bad], opt5);
+      const returns = run("returns", (n) => symlinkSync(join(opt5, "back"), n), ["--file", bad], opt5);
+      // A build of their own inside the install folder, and a release named without `current`, are their choice.
+      const custom = run("custom", (n) => symlinkSync(join(opt5, "v1/bin/nvim"), n), ["--file", bad], opt5);
+      const detour = run("detour-in", (n) => symlinkSync(`${opt5}/v1/../current/bin/nvim`, n), ["--file", bad], opt5);
+      // The installer's own finished layout, through its `current` folder link, is still let through.
+      symlinkSync(join(opt5, "v1"), join(opt5, "current"));
+      const whole = run("whole", (n) => symlinkSync(join(opt5, "current/bin/nvim"), n), ["--file", bad], opt5);
       // A path with a space: the fix quotes it, so a pasted command moves the right file.
       const spaced = run("has space", (n) => writeFileSync(n, mine, { mode: 0o755 }), ["--file", bad]);
       const quoted = String(spaced.j.next ?? "").includes(`'${join(spaced.bin, "nvim")}'`);
@@ -147,11 +166,13 @@ const checks: Record<string, () => [boolean, string]> = {
       writeFileSync(join(opt2, `v${pin.version}/bin/nvim`), fake, { mode: 0o755 });
       const same = run("same", (n) => writeFileSync(n, fake, { mode: 0o755 }), [], opt2);
       const check = run("check", (n) => writeFileSync(n, fake, { mode: 0o755 }), ["--check"], opt2);
-      const seen = typeof check.j.foreign === "string" && check.j.installed === null;
-      const cases = { file: refused(file), folder: refused(folder), outside: refused(outside), climbs: refused(climbs), chain: refused(chain), loop: refused(loop), spaced: refused(spaced), same: refused(same) };
-      const ok = Object.values(cases).every(Boolean) && kept && untouched && ours.j.refused === "sha256 mismatch" && seen && quoted;
+      // Named without asking GitHub anything: no field of the answer comes from the network.
+      const seen = check.code === 1 && check.j.ok === false && typeof check.j.foreign === "string" && check.j.installed === null && !("latest" in check.j) && /mv /.test(String(check.j.next ?? ""));
+      const ownKept = [ours, whole].every((x) => x.j.refused === "sha256 mismatch");
+      const cases = { file: refused(file), folder: refused(folder), outside: refused(outside), climbs: refused(climbs), chain: refused(chain), loop: refused(loop), dangles: refused(dangles), returns: refused(returns), spaced: refused(spaced), same: refused(same), custom: refused(custom), detour: refused(detour) };
+      const ok = Object.values(cases).every(Boolean) && kept && untouched && ownKept && seen && quoted;
       const failed = Object.entries(cases).filter(([, v]) => !v).map(([k]) => k);
-      return [ok, `refused ${8 - failed.length} of 8 foreign cases${failed.length ? ` (not: ${failed.join(", ")})` : ""}; fix quotes a spaced path ${quoted}; their file kept ${kept}; nothing unpacked ${untouched}; own link let through ${ours.j.refused === "sha256 mismatch"}; --check names it ${seen}`];
+      return [ok, `refused ${12 - failed.length} of 12 foreign cases${failed.length ? ` (not: ${failed.join(", ")})` : ""}; fix quotes a spaced path ${quoted}; their file kept ${kept}; nothing unpacked ${untouched}; own link let through ${ownKept}; --check names it ${seen}`];
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -162,7 +183,7 @@ const checks: Record<string, () => [boolean, string]> = {
     const dir = mkdtempSync(join(tmpdir(), "ulvim-latest-"));
     try {
       mkdirSync(join(dir, "scripts"));
-      writeFileSync(join(dir, "scripts/nvim-install.ts"), readFileSync(join(ROOT, "scripts/nvim-install.ts")));
+      for (const f of ["nvim-install.ts", "aside.ts"]) if (existsSync(join(ROOT, "scripts", f))) writeFileSync(join(dir, "scripts", f), readFileSync(join(ROOT, "scripts", f)));
       const pinFile = join(dir, "neovim.json");
       writeFileSync(pinFile, readFileSync(join(ROOT, "neovim.json")));
       const before = readFileSync(pinFile, "utf8");
@@ -175,6 +196,56 @@ const checks: Record<string, () => [boolean, string]> = {
       const reached = /pins no tarball for this CPU/.test(String(j.error ?? ""));
       const untouched = readFileSync(pinFile, "utf8") === before && statSync(pinFile).mtimeMs === mtime;
       return [r.exitCode === 1 && reached && untouched, `exit ${r.exitCode}; reached the install ${reached}${reached ? "" : ` (${String(j.error ?? j.refused ?? "no JSON")})`}; pin file untouched ${untouched}`];
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  // ISC-254: a whole install, from a small tarball of its own, deletes nothing it did not make: a file at the name a
+  // temporary link might take, a folder already sitting where the release goes, and a file, a folder or someone else's
+  // link where the "current" link goes, which are all moved aside. Its own link is replaced with no backup.
+  "own-files": () => {
+    const dir = mkdtempSync(join(tmpdir(), "ulvim-own-"));
+    try {
+      for (const d of ["scripts", "bin", "opt/v9.9.9", "nvim-test/bin"]) mkdirSync(join(dir, d), { recursive: true });
+      for (const f of ["nvim-install.ts", "aside.ts"]) writeFileSync(join(dir, "scripts", f), readFileSync(join(ROOT, "scripts", f)));
+      writeFileSync(join(dir, "nvim-test/bin/nvim"), "#!/bin/sh\necho 'NVIM v9.9.9'\n", { mode: 0o755 });
+      const tar = join(dir, "nvim-test.tar.gz");
+      Bun.spawnSync(["tar", "-czf", tar, "-C", dir, "nvim-test"]);
+      const sha256 = new Bun.CryptoHasher("sha256").update(readFileSync(tar)).digest("hex");
+      writeFileSync(join(dir, "neovim.json"), JSON.stringify({ version: "9.9.9", assets: { testcpu: { asset: "nvim-test.tar.gz", sha256 } }, source: "test" }));
+      writeFileSync(join(dir, "opt/v9.9.9/notes.txt"), "theirs");
+      const env = { ...process.env, ULVIM_OS: "darwin", ULVIM_NVIM_ARCH: "testcpu", ULVIM_NVIM_OPT: join(dir, "opt"), ULVIM_NVIM_BIN: join(dir, "bin") };
+      // exec keeps the process id, so the shell can take the names the script would build from it.
+      const r = Bun.spawnSync(["sh", "-c", 'echo theirs > "$ULVIM_NVIM_BIN/nvim.new-$$"; echo "$$"; exec "$0" "$@"', process.execPath, join(dir, "scripts/nvim-install.ts"), "--file", tar], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
+      const [pid, line] = r.stdout.toString().split("\n");
+      const mine = existsSync(join(dir, "bin", `nvim.new-${pid}`));
+      const folder = readdirSync(join(dir, "opt")).some((n) => n.startsWith("v9.9.9.bak-") && existsSync(join(dir, "opt", n, "v9.9.9/notes.txt")));
+      const cur = join(dir, "opt/current"), again = () => Bun.spawnSync([process.execPath, join(dir, "scripts/nvim-install.ts"), "--file", tar], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
+      const lost: string[] = [];
+      const plant: Record<string, [() => void, (p: string) => boolean]> = {
+        "a file": [() => writeFileSync(cur, "theirs"), (p) => readFileSync(p, "utf8") === "theirs"],
+        "a folder": [() => { mkdirSync(cur); writeFileSync(join(cur, "notes.txt"), "theirs"); }, (p) => readFileSync(join(p, "notes.txt"), "utf8") === "theirs"],
+        "their link": [() => symlinkSync(join(dir, "nvim-test"), cur), (p) => readlinkSync(p) === join(dir, "nvim-test")],
+        "a detour to a release": [() => symlinkSync(`${dir}/opt/x/../v9.9.9`, cur), (p) => readlinkSync(p) === `${dir}/opt/x/../v9.9.9`],
+        "their build beside ours": [() => symlinkSync(join(dir, "opt/custom"), cur), (p) => readlinkSync(p) === join(dir, "opt/custom")],
+      };
+      let n = 0;
+      for (const [what, [put, same]] of Object.entries(plant)) {
+        // The installer's own links go, so this is a first install with something of theirs where "current" goes.
+        rmSync(cur, { recursive: true, force: true });
+        rmSync(join(dir, "bin/nvim"), { force: true });
+        put();
+        n++;
+        const x = again();
+        let safe = false;
+        try { safe = (JSON.parse(x.stdout.toString()).kept as string[]).some((p) => p.startsWith(cur + ".bak-") && same(p)); } catch { /* not kept */ }
+        if (x.exitCode !== 0 || !safe || readlinkSync(cur) !== join(dir, "opt/v9.9.9")) lost.push(what);
+      }
+      again();
+      const extra = readdirSync(join(dir, "opt")).filter((f) => f.startsWith("current.bak")).length - n;
+      const works = Bun.spawnSync([join(dir, "bin/nvim"), "--version"]).stdout.toString().trim() === "NVIM v9.9.9";
+      const left = [...readdirSync(join(dir, "bin")), ...readdirSync(join(dir, "opt"))].filter((n) => n.startsWith("."));
+      return [r.exitCode === 0 && works && mine && folder && left.length === 0 && lost.length === 0 && extra === 0, `exit ${r.exitCode}${r.exitCode ? ` (${line})` : ""}; installed ${works}; their file kept ${mine}; their folder kept ${folder}; lost where current goes: ${lost.join(", ") || "none"}; ${extra} backups of its own link; ${left.length} temporary folders left`];
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

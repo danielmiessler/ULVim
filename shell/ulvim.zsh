@@ -26,16 +26,16 @@ alias vk="nvim ~/.config/nvim/lua/ulvim/keymaps.lua"      # keymaps
 alias vc="cd ~/.config/nvim/lua/ulvim/"
 alias vd="cd ~/.config/nvim/lua/"
 alias vp="cd ~/.config/nvim/lua/ulvim/plugins/"
-alias nlp="cd ~/.local/share/nvim/site/pack/core/opt"     # installed plugins (vim.pack)
+alias nlp='cd "${XDG_DATA_HOME:-$HOME/.local/share}/nvim/site/pack/core/opt"' # installed plugins (vim.pack), there after nvim's first start
 
 # fzp: the ranked file finder (Neovim's Ctrl-Space); cancelling quits Neovim.
 function fzp() { nvim +UlFind }
 
 # Ctrl-Space at the zsh prompt runs fzp. Terminals send Ctrl-Space as ^@, and a
 # zle binding fires only at the prompt, so it never types into a running program.
+# A half-typed command stays on the line and is redrawn when the finder closes.
 if [[ -o interactive ]]; then
   function _ulvim_fzp_widget() {
-    BUFFER=""
     fzp </dev/tty
     zle reset-prompt
   }

@@ -19,13 +19,20 @@ au("BufReadPost", {
 	end,
 })
 
--- Remember the disk mtime each buffer last read or wrote, so auto-save can refuse to
--- write over a newer file an agent saved (ISC-90). A reload fires BufReadPost; a change
--- that was not reloaded (unsaved edits) must not refresh it.
-au({ "BufReadPost", "BufWritePost" }, {
+-- Remember the version of the file each buffer last read or wrote, so auto-save can refuse to
+-- write over one another program saved (ISC-90). Taken just before a read, reloads included, so a
+-- change during the read counts as one after it, and after a write by the bytes Neovim wrote, so one
+-- that lands right behind it does not pass for ours. A change that was not reloaded (unsaved edits) and
+-- a copy written elsewhere (:write other.md) must not refresh it.
+local version = require("ulvim.disk")
+au({ "BufReadPre", "BufNewFile", "BufWritePost" }, {
 	callback = function(ev)
-		local st = vim.uv.fs_stat(vim.api.nvim_buf_get_name(ev.buf))
-		if st then vim.b[ev.buf].ulvim_mtime = st.mtime.sec end
+		local name = vim.api.nvim_buf_get_name(ev.buf)
+		if ev.event == "BufWritePost" and ev.match ~= name then return end
+		-- ++bin, ++ff or ++enc on one save writes bytes the buffer's own options don't tell, so what is ours is not known:
+		-- auto-save holds off until a plain save or a reload.
+		if ev.event == "BufWritePost" and vim.v.cmdarg ~= "" then vim.b[ev.buf].ulvim_disk = "unknown" return end
+		vim.b[ev.buf].ulvim_disk = version(name, ev.event == "BufWritePost" and ev.buf or nil)
 	end,
 })
 
@@ -37,36 +44,57 @@ au({ "FocusGained", "TermClose", "TermLeave" }, {
 	end,
 })
 
-local watchers = {}
-local function watch(buf)
+local watchers = {} -- buf -> { name, handle, timer }; no handle while the file is gone
+local function unwatch(buf)
+	local w = watchers[buf]
+	if not w then return end
+	watchers[buf] = nil
+	if w.handle then w.handle:close() end -- closing stops it too; a handle only stopped is never freed (ISC-231)
+	w.timer:close()
+end
+local watch
+function watch(buf)
 	local name = vim.api.nvim_buf_get_name(buf)
-	if name == "" or vim.bo[buf].buftype ~= "" or watchers[buf] then return end
+	if watchers[buf] and watchers[buf].name == name then return end
+	unwatch(buf) -- a buffer saved under a new name follows its new file (ISC-230)
+	if name == "" or vim.bo[buf].buftype ~= "" then return end
 	local handle = vim.uv.new_fs_event()
 	if not handle then return end
 	local timer = vim.uv.new_timer()
+	local w = { name = name, handle = handle, timer = timer }
 	local ok = handle:start(name, {}, function()
 		timer:stop()
 		timer:start(100, 0, vim.schedule_wrap(function()
 			if vim.api.nvim_buf_is_valid(buf) then vim.cmd("checktime " .. buf) end
 			-- Editors and agents often replace the file (rename over it); re-arm on the new inode.
-			if watchers[buf] then
-				watchers[buf].handle:stop()
-				watchers[buf] = nil
+			if watchers[buf] == w then
+				unwatch(buf)
 				watch(buf)
 			end
 		end))
 	end)
-	if ok then watchers[buf] = { handle = handle, timer = timer } else handle:close() timer:close() end
+	watchers[buf] = w
+	if ok then return end
+	-- Deleted, or not back yet from being replaced: look again until it is (ISC-245) or the buffer goes.
+	handle:close()
+	w.handle = nil
+	timer:start(500, 0, vim.schedule_wrap(function()
+		if watchers[buf] ~= w then return end
+		unwatch(buf)
+		watch(buf)
+		if watchers[buf] and watchers[buf].handle then vim.cmd("checktime " .. buf) end
+	end))
 end
 au({ "BufReadPost", "BufWritePost" }, { callback = function(ev) watch(ev.buf) end })
-au({ "BufDelete", "BufWipeout" }, {
+-- Unloading comes before deleting and wiping too. A buffer still unloaded a moment later (:edit! loads it straight
+-- back) has been closed, so the next read is a new open: its line and its history entry are due again (ISC-246).
+au("BufUnload", {
 	callback = function(ev)
-		local w = watchers[ev.buf]
-		if w then
-			w.handle:stop()
-			w.timer:stop()
-			watchers[ev.buf] = nil
-		end
+		unwatch(ev.buf)
+		vim.schedule(function()
+			if not vim.api.nvim_buf_is_valid(ev.buf) or vim.api.nvim_buf_is_loaded(ev.buf) then return end
+			vim.b[ev.buf].ulvim_last_loc, vim.b[ev.buf].ulvim_open_logged = nil, nil
+		end)
 	end,
 })
 
@@ -78,46 +106,23 @@ au("BufWritePre", {
 	end,
 })
 
--- q closes help, man, quickfix and similar windows.
+-- q closes help, man, quickfix and similar windows, and Neovim with the last one: a pager has only that (ISC-247).
 au("FileType", {
 	pattern = { "help", "man", "qf", "checkhealth", "lspinfo", "notify", "startuptime", "nvim-undotree", "nvim-pack" },
 	callback = function(ev)
 		vim.bo[ev.buf].buflisted = false
-		vim.keymap.set("n", "q", "<Cmd>close<CR>", { buffer = ev.buf, silent = true, desc = "Close window" })
+		vim.keymap.set("n", "q", "<Cmd>quit<CR>", { buffer = ev.buf, silent = true, desc = "Close window" })
 	end,
 })
 
--- Secret files keep no persistent undo and no open-history line (ISC-171): .env, .env.*,
--- *.pem, *.key, ssh keys (id_*) and anything under the system temp dir. Neovim's own state
--- dir is exempt from the temp rule, since a home inside the temp dir keeps its files there.
-local function real(path)
-	local r = vim.uv.fs_realpath(path)
-	if r then return r end
-	local parent = vim.uv.fs_realpath(vim.fs.dirname(path)) -- a new file: resolve its folder
-	return parent and vim.fs.joinpath(parent, vim.fs.basename(path)) or path
-end
-local function under(path, root) return root ~= "" and (path == root or vim.startswith(path, root .. "/")) end
-local temp_roots = {}
-for _, d in ipairs({ vim.uv.os_tmpdir() or "", "/tmp", "/var/tmp" }) do
-	d = vim.fs.normalize(d):gsub("/+$", "")
-	if d ~= "" then vim.list_extend(temp_roots, { d, real(d) }) end
-end
-local function is_secret(name)
-	if name == "" then return false end
-	local base = vim.fs.basename(name):lower()
-	if base == ".env" or base:match("^%.env%.") or base:match("%.pem$") or base:match("%.key$") or base:match("^id_") then return true end
-	local path = real(vim.fn.fnamemodify(name, ":p"))
-	if under(path, real(vim.fn.stdpath("state"))) then return false end
-	for _, root in ipairs(temp_roots) do
-		if under(path, root) then return true end
-	end
-	return false
-end
+-- Secret and temp files keep no persistent undo and no open-history line (ISC-171, lua/ulvim/secret.lua).
+local secret = require("ulvim.secret")
 -- Before the buffer is read (when Neovim would load an undo file) and before any write
 -- (when it would save one), and again when the buffer takes a new name.
 au({ "BufReadPre", "BufNewFile", "BufFilePost", "BufWritePre" }, {
 	callback = function(ev)
-		if is_secret(vim.api.nvim_buf_get_name(ev.buf)) then vim.bo[ev.buf].undofile = false end
+		local read = ev.event == "BufReadPre" or ev.event == "BufNewFile"
+		if secret.of(ev.buf, read and ev.file or nil) then vim.bo[ev.buf].undofile = false end
 	end,
 })
 
@@ -129,10 +134,7 @@ au("BufReadPost", {
 		if vim.b[ev.buf].ulvim_open_logged or vim.g.ulvim_open_history_readonly then return end
 		local history = vim.g.ulvim_open_history or (vim.fn.stdpath("state") .. "/open-history.jsonl")
 		local name = vim.api.nvim_buf_get_name(ev.buf)
-		if name == "" or vim.bo[ev.buf].buftype ~= "" or is_secret(name) then return end
-		-- System temp files are not worth ranking, unless they live in Neovim's own state dir
-		-- (where a home under /private/var keeps its files).
-		if not vim.startswith(name, vim.fn.stdpath("state")) and (name:match("^/private/") or name:match("^/tmp/")) then return end
+		if name == "" or vim.bo[ev.buf].buftype ~= "" or secret.of(ev.buf) then return end
 		vim.b[ev.buf].ulvim_open_logged = true
 		vim.fn.mkdir(vim.fs.dirname(history), "p")
 		local fd = io.open(history, "a")

@@ -45,11 +45,9 @@ require("auto-save").setup({
 		if vim.bo[buf].buftype ~= "" or vim.bo[buf].readonly then return false end
 		local name = vim.api.nvim_buf_get_name(buf)
 		if name == "" then return false end
-		-- Refuse to write when the file on disk is newer than what the buffer last read or wrote.
-		local st = vim.uv.fs_stat(name)
-		local seen = vim.b[buf].ulvim_mtime
-		if st and seen and st.mtime.sec > seen then return false end
-		return true
+		-- Refuse to write when the file on disk is not the one the buffer last read or wrote (autocmds.lua), a
+		-- deleted one included. A buffer that never read or wrote its file may only create it.
+		return require("ulvim.disk")(name) == (vim.b[buf].ulvim_disk or "none")
 	end,
 	debounce_delay = 1000,
 })
@@ -61,7 +59,7 @@ vim.g.bullets_delete_last_bullet_if_empty = 1
 -- In-buffer markdown rendering, off by default; <leader>um toggles it (ISC-122).
 -- patterns.markdown.disable = false: by default render-markdown strips conceal_lines from
 -- the markdown query at setup, even while disabled, which brings back the code fence
--- lines tree-sitter hides (found by a side-by-side look comparison, ISC-98).
+-- lines tree-sitter hides.
 require("render-markdown").setup({ enabled = false, patterns = { markdown = { disable = false } } })
 
 -- Focus layout for writing; <leader>uz toggles it (ISC-123).

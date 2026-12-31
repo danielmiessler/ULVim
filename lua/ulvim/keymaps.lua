@@ -42,7 +42,11 @@ end, { desc = "Copy path:line" })
 -- Typography and markdown emphasis.
 map("i", "--", "—", { desc = "Em dash" })
 local function wrap_word(mark)
-	return function() vim.cmd("normal! ciw" .. mark .. vim.fn.expand("<cword>") .. mark) end
+	return function()
+		-- <cword> is the next word when the cursor is between two, and ciw is the gap, so go to the word first (ISC-225).
+		if vim.fn.search([[\k]], "cW", vim.fn.line(".")) == 0 then return end
+		vim.cmd("normal! ciw" .. mark .. vim.fn.expand("<cword>") .. mark)
+	end
 end
 -- The selection is read and rewritten as buffer text, never typed through a command string,
 -- so control bytes or key notation in it stay literal (ISC-172). Edge whitespace stays
@@ -110,14 +114,25 @@ map("n", "<leader>um", function() require("render-markdown").toggle() end, { des
 map("n", "<leader>uz", "<Cmd>NoNeckPain<CR>", { desc = "Focus layout" })
 map("n", "<leader>uC", "<Cmd>UlTheme<CR>", { desc = "Theme picker" })
 
+-- Lines. Numbers start off (ISC-223) and so do relative numbers (ISC-133); <leader>ln never turns relative on.
+map("n", "<leader>ln", function() vim.wo.number = not vim.wo.number end, { desc = "Line numbers" })
+map("n", "<leader>lr", function()
+	vim.wo.relativenumber = not vim.wo.relativenumber
+	if vim.wo.relativenumber then vim.wo.number = true end -- the cursor line keeps its real number
+end, { desc = "Relative numbers" })
+
 -- Mac Cmd keys: undo and redo work; any other Cmd chord never types into the buffer
 -- (an unmapped Cmd chord would otherwise insert its literal key name, such as `<D-z>`).
-map({ "n", "x" }, "<D-S-z>", "<C-r>", { desc = "Redo" }) -- <D-Z> is the same key to Neovim
+map("n", "<D-S-z>", "<C-r>", { desc = "Redo" }) -- <D-Z> is the same key to Neovim
+map("x", "<D-S-z>", "<Esc><C-r>", { desc = "Redo" }) -- visual mode has no undo of its own: u there lowercases (ISC-229)
 map("i", "<D-S-z>", "<C-o><C-r>", { desc = "Redo" })
-map({ "n", "x" }, "<D-z>", "u", { desc = "Undo" })
+map("n", "<D-z>", "u", { desc = "Undo" })
+map("x", "<D-z>", "<Esc>u", { desc = "Undo" })
 map("i", "<D-z>", "<C-o>u", { desc = "Undo" })
-for _, ch in ipairs(vim.split("abcdefghijklmnopqrstuvwxyz0123456789[];',./`-=", "")) do
-	for _, lhs in ipairs({ "<D-" .. ch .. ">", "<D-S-" .. ch .. ">" }) do
+local named = { [" "] = "Space", ["<"] = "lt", ["\\"] = "Bslash", ["|"] = "Bar" }
+for code = 32, 126 do -- every printable key
+	local ch = string.char(code)
+	for _, lhs in ipairs({ "<D-" .. (named[ch] or ch) .. ">", "<D-S-" .. (named[ch] or ch) .. ">" }) do
 		for _, mode in ipairs({ "i", "c" }) do
 			if vim.fn.maparg(lhs, mode) == "" then map(mode, lhs, "<Nop>") end
 		end

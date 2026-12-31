@@ -1,4 +1,4 @@
--- File explorer and image paste.
+-- File explorer.
 
 -- oil in a float on <leader>ft, in the window on <leader>fT (ISC-50..52).
 require("oil").setup({
@@ -25,11 +25,4 @@ vim.api.nvim_create_autocmd("FileType", {
 			vim.api.nvim_win_set_config(win, cfg)
 		end
 	end,
-})
-
--- Image paste on <leader>ii: the clipboard image saved as png into ./assets beside the
--- current file, linked in markdown. Override it from lua/user/ (img-clip's setup replaces).
-require("img-clip").setup({
-	default = { dir_path = "assets", relative_to_current_file = true, prompt_for_file_name = false, file_name = "%y%m%d-%H%M%S", extension = "png" },
-	filetypes = { markdown = { url_encode_path = true, template = "![Image]($FILE_PATH)" } },
 })

@@ -135,8 +135,8 @@ function M.apply(name, opts)
 	-- load() bypasses :colorscheme, so tell lualine and friends the colors changed.
 	vim.api.nvim_exec_autocmds("ColorScheme", { pattern = vim.g.colors_name, modeline = false })
 	if opts and opts.persist then
-		vim.fn.mkdir(vim.fn.fnamemodify(state_file, ":h"), "p")
-		vim.fn.writefile({ name }, state_file)
+		vim.fn.mkdir(vim.fn.fnamemodify(M.state_file, ":h"), "p")
+		vim.fn.writefile({ name }, M.state_file)
 	end
 	return true
 end
@@ -159,7 +159,7 @@ function M.pick()
 		layout = { preset = "select" },
 		on_change = function(_, item) if item then M.apply(item.name) end end,
 		confirm = function(picker, item)
-			chosen = true
+			chosen = item ~= nil -- Enter on an empty list chooses nothing, so the starting look comes back
 			picker:close()
 			if item then M.apply(item.name, { persist = true }) end
 		end,

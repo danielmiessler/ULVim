@@ -1,19 +1,14 @@
 -- Syntax: tree-sitter parsers for the languages a writer and programmer reads most. nvim-treesitter (main) builds them and owns their queries, which also
--- hide a markdown fence's ``` lines and color the code inside by its language (ISC-98).
+-- hide a markdown fence's ``` lines and color the code inside by its language.
 -- A missing parser is built in the background on first start; building needs the
 -- tree-sitter CLI and a C compiler.
 local ts = require("nvim-treesitter")
 ts.setup({})
 
-local wanted = {
-	"bash", "c", "diff", "dtd", "html", "javascript", "jsdoc", "json", "lua", "luadoc", "luap",
-	"markdown", "markdown_inline", "printf", "python", "query", "regex", "toml", "tsx",
-	"typescript", "vim", "vimdoc", "xml", "yaml",
-}
-local have = ts.get_installed()
-local missing = vim.tbl_filter(function(p) return not vim.list_contains(have, p) end, wanted)
+local missing = require("ulvim.parsers").missing()
+-- Forced, since the installer skips a language whose queries are there even when its parser is not (ISC-250).
 -- The task is kept so an installer can wait for the build headlessly (setup's first start).
-if #missing > 0 then package.loaded["ulvim.ts_install"] = ts.install(missing) end
+if #missing > 0 then package.loaded["ulvim.ts_install"] = ts.install(missing, { force = true }) end
 
 -- Guard for neovim/neovim#38303 (open; fix PR #38613 closed unmerged): when the buffer changes
 -- while the highlighter is mid-pass, a node's range can point past the end of the buffer, and

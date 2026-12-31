@@ -2,6 +2,8 @@
 -- nvim-pack-lock.json, which is committed (ISC-4). Group files below only configure.
 local gh = function(repo) return "https://github.com/" .. repo end
 
+require("ulvim.dropped") -- before vim.pack reads what is on disk (ISC-259)
+
 vim.pack.add({
 	-- look
 	gh("folke/tokyonight.nvim"),
@@ -19,9 +21,8 @@ vim.pack.add({
 	gh("inkarkat/vim-visualrepeat"),
 	gh("MeanderingProgrammer/render-markdown.nvim"),
 	gh("shortcuts/no-neck-pain.nvim"),
-	-- files and images (no plugin here may run a server, ISC-170)
+	-- files (no plugin here may run a server, ISC-170)
 	gh("stevearc/oil.nvim"),
-	gh("HakonHarnes/img-clip.nvim"),
 	-- finder: snacks stays at the commit the old config ran, until the bake-off (ISC-109)
 	{ src = gh("folke/snacks.nvim"), version = "882c996cf28183f4d63640de0b4c02ec886d01f2" },
 	-- syntax: parsers and their queries, the same set the old config ran

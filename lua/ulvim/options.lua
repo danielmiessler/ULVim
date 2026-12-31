@@ -45,7 +45,7 @@ o.viewdir = vim.fn.expand("~/.nvimfolds")
 vim.fn.mkdir(vim.o.viewdir, "p")
 
 -- Look.
-o.number = true
+-- Line numbers start off, Neovim's default (ISC-223); <leader>ln shows them.
 o.relativenumber = false -- absolute numbers only
 o.cursorline = true
 o.scrolloff = 12
@@ -58,6 +58,7 @@ o.cmdheight = vim.env.TERM_PROGRAM == "rex" and 1 or 0
 o.showmode = false
 o.termguicolors = true
 o.list = true
+o.listchars = "tab:> ,nbsp:+" -- no trail: a trailing space draws blank, never a dash (ISC-224)
 o.fillchars = { diff = "╱", eob = " " }
 o.winborder = "rounded"
 
@@ -74,7 +75,6 @@ o.clipboard = "" -- the + register only through <leader>y / <leader>p
 
 -- Quiet comforts a polished editor gives without being asked.
 o.splitkeep = "screen"
-o.autowrite = true
 o.shiftround = true
 o.sidescrolloff = 8
 o.foldlevel = 99

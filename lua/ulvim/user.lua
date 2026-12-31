@@ -7,7 +7,7 @@
 --                  plugin overrides
 -- A layer that fails to load, or whose setup() fails, is reported as an error and skipped, and
 -- ULVim keeps working without it; a layer that returns something other than a table is reported
--- as a warning. With no lua/user/, ULVim is the whole config.
+-- as a warning, and clues or dashboard_keys that are not a list of tables as an error (ISC-248). With no lua/user/, ULVim is the whole config.
 local M = { spec = {} }
 
 -- Scheduled so the message lands after startup, where it shows as a toast, instead of during it.
@@ -22,6 +22,13 @@ if vim.uv.fs_stat(init) then
 		report("your layer in lua/user/ failed to load and was skipped:\n" .. tostring(spec), vim.log.levels.ERROR)
 	elseif type(spec) == "table" then
 		M.spec = spec
+		for _, field in ipairs({ "clues", "dashboard_keys" }) do
+			local list = spec[field]
+			if list ~= nil and not (type(list) == "table" and vim.islist(list) and vim.iter(list):all(function(v) return type(v) == "table" end)) then
+				spec[field] = nil
+				report(("%s in lua/user/init.lua is not a list of tables and was skipped"):format(field), vim.log.levels.ERROR)
+			end
+		end
 	else
 		report(("lua/user/init.lua returned %s, not a table; its clues, dashboard_keys and setup() are ignored"):format(type(spec)), vim.log.levels.WARN)
 	end

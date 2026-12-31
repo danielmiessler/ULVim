@@ -1,6 +1,6 @@
 -- Message UI, statusline, buffer tabs, key hints, dashboard.
 
--- ui2 is Neovim's built-in message and command-line UI; tiny-cmdline floats it centered (ISC-117, ISC-118).
+-- ui2 is Neovim's built-in message and command-line UI; tiny-cmdline floats it centered (ISC-117).
 require("vim._core.ui2").enable({})
 
 require("mini.icons").setup()
@@ -49,6 +49,7 @@ clue.setup({
 		{ mode = "n", keys = "<Leader>d", desc = "+delete" },
 		{ mode = "n", keys = "<Leader>h", desc = "+alternate" },
 		{ mode = "n", keys = "<Leader>i", desc = "+image / italic · Enter: italic" },
+		{ mode = "n", keys = "<Leader>l", desc = "+lines" },
 		{ mode = "n", keys = "<Leader>x", desc = "Toggle checkbox" }, -- bullets.vim maps it with no desc
 		clue.gen_clues.g(),
 		clue.gen_clues.z(),

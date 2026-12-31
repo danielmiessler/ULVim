@@ -8,7 +8,7 @@
 <h3 align="center">A stripped-down, ultra-fast Vim.<br>Install it once, then just use it.</h3>
 
 <p align="center">
-  <b>62&nbsp;ms</b>&nbsp;median&nbsp;startup &nbsp;·&nbsp; <b>19</b>&nbsp;pinned&nbsp;plugins &nbsp;·&nbsp; <b>~1,100</b>&nbsp;lines&nbsp;of&nbsp;Lua &nbsp;·&nbsp; <b>Neovim&nbsp;0.12</b> &nbsp;·&nbsp; <b>MIT</b>
+  <b>62&nbsp;ms</b>&nbsp;median&nbsp;startup &nbsp;·&nbsp; <b>18</b>&nbsp;pinned&nbsp;plugins &nbsp;·&nbsp; <b>~1,400</b>&nbsp;lines&nbsp;of&nbsp;Lua &nbsp;·&nbsp; <b>Neovim&nbsp;0.12</b> &nbsp;·&nbsp; <b>MIT</b>
 </p>
 
 <p align="center">
@@ -24,16 +24,14 @@
 
 ULVim is a stripped-down, super basic, ultra-fast version of Vim. It is not designed to be constantly modified: it is a dependable workhorse you install once and then just use.
 
-- **Stripped down:** plain Neovim 0.12 and nineteen plugins. No language servers, no completion popup.
+- **Stripped down:** plain Neovim 0.12 and eighteen plugins. No language servers, no completion popup.
 - **Ultra fast:** a 62 ms median start, [measured](#proof).
 - **Dependable:** Neovim and every plugin pinned, and every behavior checked by [CHECKS.md](CHECKS.md).
 
 ## Install
 
 ```sh
-cd ~ && git clone \
-https://github.com/danielmiessler/ULVim
-cd ULVim && bun scripts/install.ts
+git clone https://github.com/danielmiessler/ULVim.git ~/ULVim && cd ~/ULVim && bun scripts/install.ts
 ```
 
 Then open a new shell and run `nvim`. The first launch installs the plugins and starts building the parsers.
@@ -42,18 +40,18 @@ The installer:
 
 - checks the tree-sitter CLI,
 - installs the pinned Neovim as `~/.local/bin/nvim` (the shell layer puts that folder first on PATH, and the installer checks it is there),
-- links `~/.config/nvim` and `~/.config/ulvim` to the clone,
-- adds two lines to the end of `~/.zshrc`: a `# ULVim shell layer` marker comment and one line that sources `shell/ulvim.zsh`.
+- links `~/.config/nvim` and `~/.config/ulvim` to the clone (and the same two in `XDG_CONFIG_HOME`, if you set it to another folder),
+- adds two lines to the end of `~/.zshrc` (or `$ZDOTDIR/.zshrc`): a `# ULVim shell layer` marker comment and one line that sources `shell/ulvim.zsh`.
 
-It never replaces an existing `~/.config/nvim` or a `~/.local/bin/nvim` it did not make; it stops and says how to move it aside. Rerunning it is safe, and `--check` reports every step without changing anything.
+It never replaces an existing `~/.config/nvim` or a `~/.local/bin/nvim` it did not make; it refuses that step, says how to move the old one aside, and still runs the steps that don't depend on it. Rerunning it is safe, and `--check` reports every step without changing anything.
 
 You can also hand the install to a coding agent: [INSTALL.md](INSTALL.md) is written for an agent to follow, with what to do for each step the installer refuses and how to roll back.
 
 **Requirements**
 
 - macOS on Apple silicon or Intel, or Linux on x86-64 or arm64.
-- `git`, `zsh` and `bun`; on a Mac also Homebrew and the Xcode Command Line Tools, on Linux a C compiler (on Debian or Ubuntu, `apt install build-essential`).
-- tree-sitter CLI 0.26 or newer: `brew install tree-sitter-cli` on a Mac, the `tree-sitter-linux-*.gz` binary from its GitHub releases on Linux, unpacked to `~/.local/bin/tree-sitter`. Older ones fail every parser build silently.
+- `git`, `zsh` and `bun`; on a Mac also Homebrew and the Xcode Command Line Tools, on Linux `curl`, `tar` and a C compiler (on Debian or Ubuntu, `apt install curl build-essential`).
+- tree-sitter CLI 0.26 or newer: `brew install tree-sitter-cli` on a Mac, the `tree-sitter-linux-*.gz` binary from its GitHub releases on Linux, unpacked to `~/.local/bin/tree-sitter` and made executable (`chmod +x`). Older ones fail every parser build silently.
 - A true-color terminal with a [Nerd Font](https://www.nerdfonts.com).
 - Optional: `fd`, which speeds up indexing folders that are not git repos; without it the indexer walks them itself.
 
@@ -63,7 +61,7 @@ You can also hand the install to a coding agent: [INSTALL.md](INSTALL.md) is wri
 
 - **Soft wrap that reads like a page.** Prose wraps on words with the indent kept, and `j` and `k` move by screen line unless you give a count.
 - **Markup out of the way.** Bold and italic markers, inline-code backticks and link targets hide until the cursor reaches their line; heading marks stay. Code fence lines vanish and the code keeps its language colors.
-- **Undo you can trust.** A breakpoint at every `,` `.` `;` `!` `?`, and undo history survives closing the file, except for secret files (`.env`, `*.pem`, `*.key`, `id_*`) and temp files, which keep none on disk.
+- **Undo you can trust.** A breakpoint at every `,` `.` `;` `!` `?`, and undo history survives closing the file, except for secret files (`.env`, `*.pem`, `*.key`, `id_*`, and links to them) and temp files, which keep none on disk.
 
 <p align="center">
   <img src="assets/screenshots/cmdline.png" alt="The floating command line in the middle of a substitute, with every match previewed in the buffer" width="820">
@@ -79,7 +77,7 @@ You can also hand the install to a coding agent: [INSTALL.md](INSTALL.md) is wri
 ### Living next to other programs
 
 - **Reload on change.** Files reload on focus, after a terminal, and the moment another program writes a file you have open.
-- **Auto-save that keeps other programs' edits.** It saves a second after you stop editing, and at once when you leave the buffer or quit. It skips the save when the file on disk was modified in a later second than ULVim last read or wrote it, so a coding agent's edit to your open file is kept.
+- **Auto-save that keeps other programs' edits.** It saves a second after you stop editing, and at once when you leave the buffer or quit. It skips the save when the file on disk is no longer the one ULVim last read or wrote, whatever its timestamp, so a coding agent's edit to your open file is kept. Neovim can't check a file and write it in one step, so a change that lands in the instant between the two is lost.
 - **Back where you were.** Files reopen on the line you left, and saving creates missing parent folders.
 
 ### Finding things
@@ -150,7 +148,7 @@ The leader is `Space`. Press it and wait to see every key below it. Keys are for
 | `Space s d` / `Space s r` | delete / replace a surrounding |
 | `Space x` | toggle a checkbox, in markdown and text |
 | `--` | em dash (insert) |
-| `Space i i` | paste the clipboard image as a PNG in `./assets`, linked |
+| `Space i i` | paste the clipboard image as a PNG in `./assets`, linked (through `pngpaste` on a Mac, `wl-paste` or `xclip` on Linux) |
 | **Clipboard** | |
 | `Space y` / `Space Y` | yank to the system clipboard / yank the line (`Space y` also in visual) |
 | `Space p` / `Space P` | put from the system clipboard, after / before (normal, visual) |
@@ -198,19 +196,19 @@ The pinned-Neovim checks need the installer to have run.
 
 ## What goes over the network
 
-Plugins, tree-sitter parsers and the pinned Neovim come from GitHub. An image URL is fetched only when you paste one, preview tools you installed yourself may fetch, both listed below, and one check asks the GitHub API for each plugin's last push. Nothing else in ULVim makes a network request, it runs no server, and it sends no telemetry.
+Plugins, tree-sitter parsers and the pinned Neovim come from GitHub. Preview tools you installed yourself may fetch, as listed below, and one check asks the GitHub API for each plugin's last push. Nothing else in ULVim makes a network request, it runs no server, and it sends no telemetry.
 
 <details>
 <summary><b>Every request, in detail</b></summary>
 <br>
 
-- **Plugins.** `vim.pack` clones the nineteen plugins from GitHub on first start and fetches from GitHub when you review updates. The lockfile pins what it installs.
+- **Plugins.** `vim.pack` clones the eighteen plugins from GitHub on first start and fetches from GitHub when you review updates. The lockfile pins what it installs. `vim.pack` deletes loose files and links in its plugin folder, so ULVim first moves any it finds there to `site/pack/core/dropped` in the data folder.
 - **Tree-sitter parsers.** On any start while one of the 24 parsers is missing (the first start, or after a failed build), nvim-treesitter downloads that parser's source as a tarball from its GitHub repository with `curl` and builds it locally. These sources are not checksum-verified.
 - **The tree-sitter CLI.** ULVim never downloads it. You install it (Homebrew on a Mac, the release binary on Linux) and the installer only checks its version. ULVim does not pin or verify the Linux binary: check its `sha256sum` against the digest on its release page.
 - **Neovim.** `bun scripts/install.ts` and `bun scripts/nvim-install.ts` download the pinned release tarball from Neovim's GitHub releases and check its sha256. `--check` and `--latest` also ask the GitHub API for the latest release.
 - **Images in markdown.** In a terminal that can show images, moving the cursor onto an image link opens a preview float for a local image. A remote image (an `http` or `https` link) is never downloaded, so opening a document someone sent you makes no request.
 - **Diagram and math previews.** If you have installed the Mermaid CLI, or `tectonic` or `pdflatex`, the image preview renders mermaid and math blocks with that tool, and the tool may fetch what the block names. ULVim installs none of them.
-- **Image paste.** With an image URL on the clipboard, `Space i i` asks that URL whether it is an image, and outside markdown files downloads it.
+- **Image paste.** With an image URL on the clipboard, `Space i i` links it as it is and fetches nothing.
 - **The checks.** The fresh-plugins check asks GitHub for each plugin's last push: through the `gh` CLI when it is installed and logged in, and through the public GitHub API otherwise.
 
 </details>
@@ -246,7 +244,6 @@ ULVim is a thin layer over other people's work. Thank you to [Neovim](https://gi
 | [render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim) by [MeanderingProgrammer](https://github.com/MeanderingProgrammer) | rendered markdown |
 | [no-neck-pain.nvim](https://github.com/shortcuts/no-neck-pain.nvim) by [shortcuts](https://github.com/shortcuts) | focus layout |
 | [oil.nvim](https://github.com/stevearc/oil.nvim) by [stevearc](https://github.com/stevearc) | file explorer |
-| [img-clip.nvim](https://github.com/HakonHarnes/img-clip.nvim) by [HakonHarnes](https://github.com/HakonHarnes) | image paste |
 | [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter) by [nvim-treesitter](https://github.com/nvim-treesitter) | parsers and queries |
 
 ## License

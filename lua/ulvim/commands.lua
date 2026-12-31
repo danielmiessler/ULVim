@@ -3,6 +3,7 @@
 local cmd = vim.api.nvim_create_user_command
 
 cmd("UlFind", function() require("ulvim.search").launch() end, { desc = "Ranked file finder; quits Neovim if cancelled" })
+cmd("PasteImage", function() require("ulvim.images").paste() end, { desc = "Save the clipboard image beside this file and link it" })
 -- Muscle memory from older plugin managers: :Lazy sync / :Lazy update open
 -- vim.pack's update review, where :write applies it and :quit discards it.
 cmd("Lazy", function() vim.pack.update() end, { nargs = "*", desc = "Review plugin updates (vim.pack)" })

@@ -1,5 +1,6 @@
 // Captures what Neovim draws for ULVim into PNGs (the README screenshots), never a mockup.
-//   bun tests/capture.ts [--out assets/screenshots] [--keep]   writes dashboard, editing, cmdline, keys and editing-phone
+//   bun tests/capture.ts [--keep]   writes dashboard, editing, cmdline, keys and editing-phone to assets/screenshots
+//   bun tests/capture.ts --check    takes the same five in a folder of its own, and changes nothing here (ISC-166)
 // It builds a throwaway home holding only synthetic notes and the public config (no lua/user/,
 // no search-roots.local.json), starts `nvim --embed` there, attaches as a UI over msgpack-rpc
 // (ext_linegrid), feeds keys, records the grid with its highlight attributes, renders each grid to
@@ -7,14 +8,15 @@
 // Plugins and parsers are copied from this machine's NVIM_APPNAME=ulvim data when present, so
 // nothing is downloaded; without them vim.pack installs from the lockfile on first start.
 // Needs: nvim, git, bun, Google Chrome in /Applications. Removes the throwaway home when done.
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { GIT_ENV } from "./git_env";
 
 const ROOT = realpathSync(join(import.meta.dir, ".."));
 const argv = process.argv.slice(2);
-const OUT = resolve(ROOT, argv.includes("--out") ? argv[argv.indexOf("--out") + 1] : "assets/screenshots");
-const KEEP = argv.includes("--keep");
+const CHECK = argv.includes("--check"), KEEP = argv.includes("--keep");
+if (argv.some((a) => a !== "--check" && a !== "--keep")) { console.log("usage: bun tests/capture.ts [--check] [--keep]"); process.exit(2); }
 const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 // The start screen is captured 84 x 38 (its art and menu are 60 columns wide); the editing shots
 // are 104 columns, cut to the note's own height.
@@ -332,7 +334,7 @@ try {
   const e = env(home);
   const notes = join(home, "notes");
   for (const cmd of [["git", "init", "-q", "-b", "main"], ["git", "add", "."], ["git", "commit", "-q", "-m", "notes"]])
-    Bun.spawnSync(cmd, { cwd: notes, env: e });
+    if (Bun.spawnSync(cmd, { cwd: notes, env: { ...GIT_ENV, ...e } }).exitCode !== 0) throw new Error(cmd.join(" ") + " failed");
   // First start: plugins settle, and opening the notes gives the start screen its recent files.
   const order = ["code/site/index.html", "notes/ideas.md", "notes/reading-list.md", "notes/todo.md", "notes/outline.md", "notes/workhorse.md"];
   const warm = Bun.spawnSync(["nvim", "--headless", ...order.flatMap((f) => ["-c", `edit ${join(home, f)}`]), "-c", "wshada!", "-c", "qa!"], { cwd: notes, env: e, timeout: 120_000 });
@@ -381,16 +383,19 @@ try {
   await type("gg12G0w");
   shots.push(["editing-phone", snapshot(), true]);
 
-  mkdirSync(OUT, { recursive: true });
+  const out = join(ROOT, "assets/screenshots");
   const profile = join(work, "chrome");
   for (const [name, s, cur] of shots) {
     const page = join(work, `${name}.html`);
     writeFileSync(page, html(s, { cursor: cur }));
     const w = s.cells[0].length * CW + 24 + 2 * M.side, h = s.cells.length * CH + 34 + 22 + M.top + M.bottom;
-    await shoot(page, join(OUT, `${name}.png`), w, h, profile);
+    const png = join(work, `${name}.png`); // made here first, so a picture already in assets never passes for a new one
+    await shoot(page, png, w, h, profile);
+    if (!CHECK) copyFileSync(png, join(out, `${name}.png`));
     if (KEEP) writeFileSync(join(work, `${name}.grid.txt`), s.cells.map((r) => r.map((c) => c.t || "").join("")).join("\n") + "\n");
-    console.log(`wrote ${join(OUT, name + ".png")}`);
+    console.log(CHECK ? `took ${name}.png` : `wrote ${join(out, name + ".png")}`);
   }
+  if (CHECK) console.log(`PASS capture — ${shots.length} pictures taken`);
   request("nvim_command", ["qa!"]).catch(() => {});
   const t = setTimeout(() => proc.kill(), 3000);
   await proc.exited;

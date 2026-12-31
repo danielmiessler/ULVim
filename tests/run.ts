@@ -6,6 +6,7 @@
 // The rows come from the table in CHECKS.md. A private criteria file (ISA.md), when present at
 // the repo root, is read instead, in the same table format. A row's command cell is a backticked
 // command, run from the repo root with NVIM_APPNAME=ulvim.
+// A row of type `manual` is one only a person can judge: it is listed, never run and never counted as a pass.
 // A script that needs a live terminal says so with a line reading `// needs: live-terminal`.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -76,6 +77,7 @@ if (import.meta.main) {
   for (const id of only) if (!rows.some((r) => r.isc === id)) results.push({ isc: id, pass: false, out: `not a row in ${source}` });
   for (const r of rows) {
     if (only.length && !only.includes(r.isc)) continue;
+    if (r.type === "manual") { results.push({ isc: r.isc, pass: true, skipped: true, out: "manual: a person judges this" }); continue; }
     const cmd = r.tool.match(/^`(.*)`$/)?.[1];
     if (!cmd) { results.push({ isc: r.isc, pass: false, out: "no runnable command" }); continue; }
     if (unattended && needsLiveTerminal(cmd)) { results.push({ isc: r.isc, pass: true, skipped: true, out: "skipped: needs a live terminal" }); continue; }
@@ -85,8 +87,9 @@ if (import.meta.main) {
   }
   if (json) console.log(JSON.stringify(results));
   else {
-    for (const r of results) console.log(`${r.pass ? "✓" : "✗"} ${r.isc.padEnd(8)} ${r.out.slice(0, 140)}`);
-    console.log(`\n${results.filter((r) => r.pass).length}/${results.length} pass`);
+    for (const r of results) console.log(`${r.skipped ? "-" : r.pass ? "✓" : "✗"} ${r.isc.padEnd(8)} ${r.out.slice(0, 140)}`);
+    const ran = results.filter((r) => !r.skipped);
+    console.log(`\n${ran.filter((r) => r.pass).length}/${ran.length} pass${ran.length < results.length ? `, ${results.length - ran.length} not run` : ""}`);
   }
   process.exit(results.length > 0 && results.every((r) => r.pass) ? 0 : 1);
 }
